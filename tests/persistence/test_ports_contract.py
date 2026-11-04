@@ -50,6 +50,9 @@ PREFERENCE_PORTS = (
 REPOSITORY_PORTS = (
     ports.MessageRepository,
     ports.ItemRepository,
+    ports.ManualTaskRepository,
+    ports.FavoriteRepository,
+    ports.ScheduleExclusionRepository,
     ports.EditRepository,
     ports.DigestRepository,
     ports.JobRepository,

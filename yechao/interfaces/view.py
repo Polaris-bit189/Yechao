@@ -92,6 +92,20 @@ def item_out(
     }
 
 
+def manual_task_out(task: Any) -> dict[str, Any]:
+    """手工待办的展示形状。"""
+    return {
+        "task_id": task.task_id,
+        "day": task.day,
+        "title": task.title,
+        "detail": task.detail,
+        "place": task.place,
+        "deadline_ts": task.deadline_ts,
+        "duration_minutes": task.duration_minutes,
+        "created_at": task.created_at,
+    }
+
+
 def course_out(course: Any) -> dict[str, Any]:
     """一节课的展示形状 —— 与前端 `Course` 逐个对齐。"""
     return {

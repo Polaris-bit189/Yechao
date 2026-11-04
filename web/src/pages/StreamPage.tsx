@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  addFavorite,
   dropItem,
   getCategories,
+  getFavorites,
   getItem,
   getItems,
   getPersons,
   patchKind,
+  removeFavorite,
   type CategoryDetail,
   type Item,
   type ItemPage,
@@ -14,7 +17,7 @@ import {
 } from '../api'
 import { ago, dueInfo, groupLabel, hmText, mdhmText, ymd } from '../lib/time'
 import { kindColor, kindIcon } from '../lib/theme'
-import { IcChevron, IcClock, IcMap, IcPin, IcSearch } from '../ui/icons'
+import { IcChevron, IcClock, IcMap, IcPin, IcSearch, IcStar } from '../ui/icons'
 import { SourceTag } from '../ui/SourceTag'
 import { StatusStrip } from '../ui/Status'
 import './StreamPage.css'
@@ -42,6 +45,7 @@ export function StreamPage({ onChanged }: { onChanged: () => void }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [sheet, setSheet] = useState<Item | null>(null)
+  const [favs, setFavs] = useState<Set<number>>(new Set())
   // 打开抽屉的那个按钮。关闭后焦点要回到它 —— 触屏上没有「下一条」可点，
   // 焦点落在哪就是用户下一次操作的位置。
   const sheetOpener = useRef<HTMLElement | null>(null)
@@ -59,6 +63,9 @@ export function StreamPage({ onChanged }: { onChanged: () => void }) {
     getPersons()
       .then((r) => setPeople(r.persons))
       .catch(() => setPeople([]))
+    getFavorites()
+      .then((r) => setFavs(new Set(r.item_ids)))
+      .catch(() => setFavs(new Set()))
   }, [])
 
   const load = useCallback(async () => {
@@ -118,6 +125,23 @@ export function StreamPage({ onChanged }: { onChanged: () => void }) {
       onChanged()
     } catch (e) {
       setErr(e instanceof Error ? e.message : '改类目失败')
+    }
+  }
+
+  async function toggleFav(id: number) {
+    const on = favs.has(id)
+    try {
+      if (on) await removeFavorite(id)
+      else await addFavorite(id)
+      setFavs((prev) => {
+        const next = new Set(prev)
+        if (on) next.delete(id)
+        else next.add(id)
+        return next
+      })
+      onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '收藏失败')
     }
   }
 
@@ -262,6 +286,8 @@ export function StreamPage({ onChanged }: { onChanged: () => void }) {
               }}
               onRecolor={(k) => void recolor(it.item_id, k)}
               onRemove={() => void remove(it.item_id)}
+              favorited={favs.has(it.item_id)}
+              onFav={() => void toggleFav(it.item_id)}
             />
           ))}
         </section>
@@ -289,6 +315,8 @@ export function StreamPage({ onChanged }: { onChanged: () => void }) {
             void remove(sheet.item_id)
             setSheet(null)
           }}
+          favorited={favs.has(sheet.item_id)}
+          onFav={() => void toggleFav(sheet.item_id)}
         />
       )}
     </div>
@@ -302,12 +330,16 @@ function Row({
   onOpen,
   onRecolor,
   onRemove,
+  favorited,
+  onFav,
 }: {
   item: Item
   kinds: CategoryDetail[]
   onOpen: (opener: HTMLElement | null) => void
   onRecolor: (kind: string) => void
   onRemove: () => void
+  favorited: boolean
+  onFav: () => void
 }) {
   const due = item.deadline_ts !== null ? dueInfo(item.deadline_ts) : null
   const Icon = kindIcon(item.kind)
@@ -372,6 +404,15 @@ function Row({
       </div>
 
       <div className="row__tools">
+        <button
+          type="button"
+          className="row__fav"
+          aria-label={favorited ? '取消收藏' : '收藏'}
+          aria-pressed={favorited}
+          onClick={onFav}
+        >
+          <IcStar filled={favorited} />
+        </button>
         <select aria-label="改类目" value={item.kind} onChange={(e) => onRecolor(e.target.value)}>
           {kinds.map((k) => (
             <option key={k.slug} value={k.slug}>
@@ -412,6 +453,8 @@ function Sheet({
   onClose,
   onRecolor,
   onRemove,
+  favorited,
+  onFav,
 }: {
   item: Item
   kinds: CategoryDetail[]
@@ -419,6 +462,8 @@ function Sheet({
   onClose: () => void
   onRecolor: (kind: string) => void
   onRemove: () => void
+  favorited: boolean
+  onFav: () => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const [srcs, setSrcs] = useState<Source[] | null>(null)
@@ -484,6 +529,15 @@ function Sheet({
       >
         <div className="sheet__top">
           <span style={{ color: kindColor(item.kind) }}>{item.kind_label}</span>
+          <button
+            type="button"
+            className="sheet__fav"
+            aria-pressed={favorited}
+            onClick={onFav}
+          >
+            <IcStar filled={favorited} />
+            {favorited ? '已收藏' : '收藏'}
+          </button>
           <button type="button" aria-label="关闭" onClick={onClose}>
             ×
           </button>

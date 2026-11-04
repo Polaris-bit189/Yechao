@@ -259,6 +259,65 @@ class ItemRepository(Protocol):
 
 
 @runtime_checkable
+class ManualTaskRepository(Protocol):
+    """手工待办 —— **不在抽取流水线里**，用户直接输入。
+
+    ※ 它单独一个端口，不混进 `ItemRepository`：那条端口的每条方法都围着
+    「条目有没有来源/依据」转，而手工待办没有来源。
+    """
+
+    def insert_manual_task(self, task: Any) -> int:
+        """写入一条手工待办，返回 `task_id`。"""
+        ...
+
+    def manual_tasks_for_day(self, day: str) -> list[Any]:
+        """某一天的未删除手工待办，按创建时间/编号排序。"""
+        ...
+
+    def soft_delete_manual_task(
+        self, task_id: int, *, actor: str = "", ts: int = 0
+    ) -> bool:
+        """软删。返回是否真的删掉了一条（已经删过 / 不存在 → False）。"""
+        ...
+
+
+@runtime_checkable
+class FavoriteRepository(Protocol):
+    """收藏 —— 把已有条目加入某一天的安排。"""
+
+    def add_favorite(self, item_id: int, day: str, created_at: int = 0) -> None:
+        """收藏。已存在（含软删过）的同一 item 会被重新激活并更新 day。"""
+        ...
+
+    def remove_favorite(self, item_id: int) -> bool:
+        """取消收藏（软删）。返回是否真的改了一行。"""
+        ...
+
+    def favorites_for_day(self, day: str) -> list[Any]:
+        """某一天未删除的收藏，`[{item_id, day, created_at}]`。"""
+        ...
+
+    def favorite_item_ids(self) -> set[int]:
+        """所有未删除收藏的 item_id（信息流上的星标状态用）。"""
+        ...
+
+
+@runtime_checkable
+class ScheduleExclusionRepository(Protocol):
+    """「移出今日安排」的按天记录。"""
+
+    def exclude_from_schedule(
+        self, day: str, ref_key: str, created_at: int = 0
+    ) -> None: ...
+
+    def excluded_for_day(self, day: str) -> set[str]: ...
+
+    def remove_exclusion(self, day: str, ref_key: str) -> None:
+        """重新收藏/恢复一条安排时，清掉那一天的排除记录。"""
+        ...
+
+
+@runtime_checkable
 class EditRepository(Protocol):
     """人工干预的**事件追加**（append-only）。
 

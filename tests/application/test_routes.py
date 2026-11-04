@@ -37,6 +37,14 @@ class _Config:
         return list(self._nicknames)
 
 
+class _Manual:
+    def __init__(self, tasks=None) -> None:
+        self.tasks = list(tasks or [])
+
+    def manual_tasks_for_day(self, day: str):
+        return list(self.tasks)
+
+
 class _Map:
     name = "osm"
     cfg = MapConfig(min_interval_seconds=0)
@@ -124,6 +132,7 @@ def _deps(
     courses_unreadable: bool = False,
     nicknames: list[str] | None = None,
     map_provider=None,
+    manual_tasks=None,
 ) -> tuple[RouteDeps, _Map, _Audit]:
     clock, since, until = _fixed_clock()
     if items is None:
@@ -147,6 +156,7 @@ def _deps(
         config=_Config(nicknames=nicknames),
         courses=courses,
         clock=clock,
+        manual=_Manual(manual_tasks),
     )
     return RouteDeps(today=today, map=map_provider, audit=audit, max_places=20), map_provider, audit
 
@@ -295,4 +305,52 @@ def test_没有地点的待办进入_unplaced() -> None:
         courses=[],
     )
     out = preview_route(deps)
+    assert out["counts"]["without_place"] == 1
+
+
+# ── 手工待办 ────────────────────────────────────────────────────────
+
+
+def _manual(task_id: int, *, place: str | None = "教务处", duration: int = 60) -> object:
+    from yechao.domain.manual import ManualTask
+
+    since = _since()
+    return ManualTask(
+        task_id=task_id,
+        day=DAY,
+        title=f"手工{task_id}",
+        detail=None,
+        place=place,
+        deadline_ts=since + 18 * 3600,
+        duration_seconds=duration * 60,
+        created_at=since,
+    )
+
+
+def test_手工待办按自定义时长排入() -> None:
+    deps, _, _ = _deps(
+        items=[
+            _item(1, "attend", "图书馆集合", start=_since() + 14 * 3600, place="图书馆门口"),
+        ],
+        manual_tasks=[_manual(7, place="教务处", duration=60)],
+    )
+    out = preview_route(deps)
+    assert out["ready"] is True
+    preview = out
+    plan = plan_route(deps, day=DAY, fingerprint=preview["fingerprint"], confirmed=True)
+    manual = [s for s in plan["stops"] if s["kind"] == "manual"]
+    assert len(manual) == 1
+    assert manual[0]["end"] - manual[0]["start"] == 60 * 60
+    assert manual[0]["label"] == "手工7"
+
+
+def test_没有地点的手工待办进入_unplaced() -> None:
+    deps, _, _ = _deps(
+        items=[
+            _item(1, "attend", "图书馆集合", start=_since() + 14 * 3600, place="图书馆门口"),
+        ],
+        manual_tasks=[_manual(8, place=None)],
+    )
+    out = preview_route(deps)
+    assert out["counts"]["manual"] == 1
     assert out["counts"]["without_place"] == 1

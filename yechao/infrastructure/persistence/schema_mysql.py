@@ -88,6 +88,40 @@ CREATE TABLE IF NOT EXISTS `items` (
     KEY `idx_items_kind` (`kind`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 手工待办：用户直接输入，没有源消息、不过核验闸门。见 `schema.py` 那张表。
+CREATE TABLE IF NOT EXISTS `manual_tasks` (
+    `task_id`          BIGINT      NOT NULL AUTO_INCREMENT,
+    `day`              VARCHAR(10) NOT NULL,
+    `title`            TEXT        NOT NULL,
+    `detail`           MEDIUMTEXT  NULL,
+    `place`            TEXT        NULL,
+    `deadline_ts`      BIGINT      NULL,
+    `duration_seconds` INT         NOT NULL,
+    `created_at`       BIGINT      NOT NULL DEFAULT 0,
+    `deleted`          TINYINT     NOT NULL DEFAULT 0,
+    `deleted_at`       BIGINT      NULL,
+    PRIMARY KEY (`task_id`),
+    KEY `idx_manual_tasks_day` (`day`, `deleted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 收藏：把已有条目加入「今日安排」。一条条目只收藏一次；软删后可再收藏。
+CREATE TABLE IF NOT EXISTS `favorites` (
+    `item_id`    BIGINT      NOT NULL,
+    `day`        VARCHAR(10) NOT NULL,
+    `created_at` BIGINT      NOT NULL DEFAULT 0,
+    `deleted`    TINYINT     NOT NULL DEFAULT 0,
+    PRIMARY KEY (`item_id`),
+    KEY `idx_favorites_day` (`day`, `deleted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 「移出今日安排」：按天记住被移出的 key，重排时跳过。源条目本身不删。
+CREATE TABLE IF NOT EXISTS `schedule_exclusions` (
+    `day`        VARCHAR(10)  NOT NULL,
+    `ref_key`    VARCHAR(255) NOT NULL,
+    `created_at` BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (`day`, `ref_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `item_sources` (
     `item_id` BIGINT     NOT NULL,
     `msg_id`  BIGINT     NOT NULL,

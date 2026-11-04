@@ -49,7 +49,7 @@ _UNSAFE_PLACE = re.compile(
 )
 
 _BLOCK_TEXT = {
-    "course_table_unreadable": "课表还没导入或读不出来；先导入课表，或接受「不知道课表」的风险再规划。",
+    "course_table_unreadable": "课表还没导入或读不出来；先导入课表再规划。",
     "fixed_conflict": "固定安排时间重叠；系统不替你取舍。",
     "no_stops": "今天没有可排的固定安排或待办。",
     "no_places": "候选条目都没有地点，无法规划路线。",
@@ -109,7 +109,7 @@ def preview_route(deps: RouteDeps, day: str | None = None) -> dict[str, Any]:
         "ready": ready,
         "needs_confirmation": ready,
         "provider": deps.map.name,
-        "fingerprint": _fingerprint(plan.day, built),
+        "fingerprint": _fingerprint(plan.day, built, plan),
         "outbound_queries": list(built.queries) if ready else [],
         "counts": dict(built.counts),
         "estimate": {
@@ -142,7 +142,7 @@ def plan_route(
 
     plan = today_uc.build_today(deps.today, day)
     built = _build(deps, plan)
-    if _fingerprint(plan.day, built) != (fingerprint or ""):
+    if _fingerprint(plan.day, built, plan) != (fingerprint or ""):
         raise StalePlan()
 
     blocked = _blocked_reasons(plan, built)
@@ -246,7 +246,7 @@ def plan_route(
             "matrix_called": matrix_called,
         },
         "notice": (
-            "弹性待办按 30 分钟估算；时间与紧急度只在本机参与排序。"
+            "抽出来的待办按 30 分钟估算；手工待办按你填的时长。时间与紧急度只在本机参与排序。"
             "出网的只有脱敏后的地点文字与坐标。"
         ),
     }
@@ -273,8 +273,11 @@ def _build(deps: RouteDeps, plan: today_uc.TodayPlan) -> _Built:
             return None, routing.UNSAFE_PLACE
         return text, None
 
+    excluded = set(plan.excluded)
     for i, course in enumerate(plan.courses):
         key = f"course:{i}:{course.start}"
+        if key in excluded:
+            continue
         place, reason = safe(course.place)
         if reason:
             built.warnings.append(f"课「{course.label}」没有可用地点，行程未计。")
@@ -293,6 +296,8 @@ def _build(deps: RouteDeps, plan: today_uc.TodayPlan) -> _Built:
     for entry in entries:
         item = entry.item
         key = f"item:{item.item_id}"
+        if key in excluded:
+            continue
         place, reason = safe(item.place)
         if reason:
             built.pre_unplaced.append(
@@ -324,9 +329,82 @@ def _build(deps: RouteDeps, plan: today_uc.TodayPlan) -> _Built:
                 )
             )
 
+    for task in plan.manual_tasks:
+        key = f"manual:{task.task_id}"
+        if key in excluded:
+            continue
+        place, reason = safe(task.place)
+        if reason:
+            built.pre_unplaced.append(
+                routing.Unplaced(
+                    key, task.title, reason,
+                    "这条手工待办没有可用地点，不参与路线",
+                )
+            )
+            built.counts["without_place"] = built.counts.get("without_place", 0) + 1
+            continue
+        built.queries.append(place)
+        deadline = task.deadline_ts or plan.until
+        urgency = deadline_level(deps.today.clock.days_apart(deadline, now))
+        built.flexible.append(
+            routing.FlexibleTask(
+                key=key,
+                label=task.title,
+                place=place,
+                deadline=deadline,
+                duration_seconds=task.duration_seconds,
+                urgency=urgency,
+                kind="manual",
+            )
+        )
+
+    entry_ids = {e.item.item_id for e in entries}
+    for item in plan.favorites:
+        if item.item_id in entry_ids:
+            continue
+        key = f"item:{item.item_id}"
+        if key in excluded:
+            continue
+        place, reason = safe(item.place)
+        if reason:
+            built.pre_unplaced.append(
+                routing.Unplaced(
+                    key, item.title, reason,
+                    "这条收藏没有可用地点，不参与路线",
+                )
+            )
+            built.counts["without_place"] = built.counts.get("without_place", 0) + 1
+            continue
+        built.queries.append(place)
+        if item.start_ts is not None and item.start_supported:
+            built.fixed.append(
+                routing.FixedBlock(
+                    key=key, kind="attend", label=item.title, place=place,
+                    start=item.start_ts,
+                    end=item.start_ts + ASSUMED_DURATION_MINUTES * 60,
+                )
+            )
+        else:
+            deadline = (
+                item.deadline_ts
+                if item.deadline_ts is not None and item.deadline_supported
+                else plan.until
+            )
+            urgency = deadline_level(
+                deps.today.clock.days_apart(deadline, now)
+            )
+            built.flexible.append(
+                routing.FlexibleTask(
+                    key=key, label=item.title, place=place,
+                    deadline=deadline, urgency=urgency,
+                )
+            )
+
     built.queries = sorted(set(q for q in built.queries if q))
     built.counts["fixed"] = len(built.fixed)
     built.counts["flexible"] = len(built.flexible)
+    built.counts["manual"] = len(plan.manual_tasks)
+    built.counts["favorites"] = len(plan.favorites)
     return built
 
 
@@ -336,14 +414,14 @@ def _blocked_reasons(plan: today_uc.TodayPlan, built: _Built) -> list[str]:
         out.append("course_table_unreadable")
     if routing.fixed_conflicts(built.fixed):
         out.append("fixed_conflict")
-    if not built.fixed and not built.flexible:
+    if not built.fixed and not built.flexible and not built.pre_unplaced:
         out.append("no_stops")
     elif not built.queries:
         out.append("no_places")
     return out
 
 
-def _fingerprint(day: str, built: _Built) -> str:
+def _fingerprint(day: str, built: _Built, plan: Any) -> str:
     payload = {
         "day": day,
         "fixed": [
@@ -354,6 +432,10 @@ def _fingerprint(day: str, built: _Built) -> str:
             [t.key, t.label, t.place, t.deadline] for t in built.flexible
         ],
         "unplaced": [[u.key, u.reason] for u in built.pre_unplaced],
+        "manual": [
+            [t.task_id, t.title, t.place, t.deadline_ts, t.duration_seconds]
+            for t in plan.manual_tasks
+        ],
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return _HASH(raw.encode("utf-8")).hexdigest()[:16]

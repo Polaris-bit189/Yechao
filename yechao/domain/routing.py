@@ -84,6 +84,8 @@ class FlexibleTask:
     duration_seconds: int = ESTIMATED_TASK_SECONDS
     #: 只用于展示与排序兜底；不参与行程计算。
     urgency: str = "normal"
+    #: 展示用：`todo`（抽取出来的待办）/ `manual`（手工输入）。
+    kind: str = "todo"
 
 
 @dataclass(frozen=True)
@@ -217,7 +219,7 @@ def _place_task(
     travel = matrix.get(previous_place, task.place)
     return ScheduledStop(
         key=task.key,
-        kind="todo",
+        kind=task.kind,
         label=task.label,
         place=task.place,
         start=start,

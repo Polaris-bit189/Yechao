@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from yechao.domain.categories import apply_aliases, resolve_kind
@@ -37,6 +37,11 @@ class TodayDeps:
     config: Any  # ConfigStore
     courses: Any  # list[Course] | None
     clock: Any  # SystemClock / FixedClock
+    #: 手工待办仓储（只读连接）。`None` = 没有接（测试/旧装配）。
+    manual: Any = None
+    #: 收藏 / 移出安排仓储（只读连接）。
+    favorites: Any = None
+    exclusions: Any = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +55,9 @@ class TodayPlan:
     duplicates: dict[int, int]
     conflicts: list[Any]
     course_conflicts: list[Any]
+    manual_tasks: list[Any] = field(default_factory=list)
+    favorites: list[Any] = field(default_factory=list)
+    excluded: set[str] = field(default_factory=set)
 
 
 def build_today(deps: TodayDeps, day: str | None = None) -> TodayPlan:
@@ -94,6 +102,25 @@ def build_today(deps: TodayDeps, day: str | None = None) -> TodayPlan:
         deps.courses,
     )
 
+    manual_tasks: list[Any] = []
+    if deps.manual is not None:
+        manual_tasks = list(deps.manual.manual_tasks_for_day(chosen))
+
+    excluded = (
+        set(deps.exclusions.excluded_for_day(chosen))
+        if deps.exclusions is not None
+        else set()
+    )
+    favorites: list[Any] = []
+    if deps.favorites is not None:
+        for row in deps.favorites.favorites_for_day(chosen):
+            item = deps.items.item_detail(int(row["item_id"]))
+            if item is None or getattr(item, "deleted", False):
+                continue
+            if f"item:{item.item_id}" in excluded:
+                continue
+            favorites.append(item)
+
     return TodayPlan(
         day=chosen,
         since=since,
@@ -104,4 +131,7 @@ def build_today(deps: TodayDeps, day: str | None = None) -> TodayPlan:
         duplicates=duplicates,
         conflicts=conflicts,
         course_conflicts=cc,
+        manual_tasks=manual_tasks,
+        favorites=favorites,
+        excluded=excluded,
     )

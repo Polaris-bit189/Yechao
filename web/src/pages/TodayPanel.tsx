@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
   ApiError,
+  addFavorite,
+  createManualTask,
+  deleteManualTask,
+  excludeSchedule,
+  removeFavorite,
   getToday,
   importCourses,
   planRoute,
   type Conflict,
   type Course,
   type CourseImportResponse,
+  type Item,
+  type ManualTask,
   type RoutePlanResponse,
   type RoutePreview,
   type RouteStop,
@@ -16,7 +23,7 @@ import {
 } from '../api'
 import { dueInfo, hmText, today as todayKey } from '../lib/time'
 import { kindColor } from '../lib/theme'
-import { IcClock, IcFileText, IcMap, IcPin, IcWarn } from '../ui/icons'
+import { IcClock, IcFileText, IcMap, IcPin, IcStar, IcWarn } from '../ui/icons'
 import './TodayPanel.css'
 
 type Pending = {
@@ -64,6 +71,11 @@ export function TodayPanel() {
   const [route, setRoute] = useState<RoutePlanResponse | null>(null)
   const [routeBusy, setRouteBusy] = useState(false)
   const [routeMsg, setRouteMsg] = useState<string | null>(null)
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskMinutes, setTaskMinutes] = useState(30)
+  const [taskDeadline, setTaskDeadline] = useState('')
+  const [taskPlace, setTaskPlace] = useState('')
+  const [taskBusy, setTaskBusy] = useState(false)
   const pick = useRef<HTMLInputElement>(null)
 
   function load() {
@@ -172,6 +184,91 @@ export function TodayPanel() {
     }
   }
 
+  async function addTask() {
+    if (!data) return
+    const title = taskTitle.trim()
+    if (!title) {
+      setMsg('先写一条待办的标题')
+      return
+    }
+    setTaskBusy(true)
+    setMsg(null)
+    try {
+      const deadline_ts = taskDeadline
+        ? Math.floor(new Date(taskDeadline).getTime() / 1000)
+        : null
+      await createManualTask({
+        title,
+        duration_minutes: Number(taskMinutes),
+        place: taskPlace.trim(),
+        deadline_ts,
+        day: data.day,
+      })
+      setTaskTitle('')
+      setTaskPlace('')
+      setTaskDeadline('')
+      setPreview(null)
+      setRoute(null)
+      setRouteMsg(null)
+      setData(await getToday(data.day))
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : '添加待办失败')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
+  async function removeTask(task: ManualTask) {
+    setTaskBusy(true)
+    setMsg(null)
+    try {
+      await deleteManualTask(task.task_id)
+      setPreview(null)
+      setRoute(null)
+      setRouteMsg(null)
+      if (data) setData(await getToday(data.day))
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : '删除待办失败')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
+  async function toggleFav(itemId: number) {
+    const on = (data?.favorites ?? []).some((i) => i.item_id === itemId)
+    setTaskBusy(true)
+    setMsg(null)
+    try {
+      if (on) await removeFavorite(itemId)
+      else await addFavorite(itemId)
+      setPreview(null)
+      setRoute(null)
+      setRouteMsg(null)
+      if (data) setData(await getToday(data.day))
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : '收藏失败')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
+  async function excludeStop(key: string) {
+    if (!data) return
+    setTaskBusy(true)
+    setMsg(null)
+    try {
+      await excludeSchedule(data.day, key)
+      setPreview(null)
+      setRoute(null)
+      setRouteMsg(null)
+      setData(await getToday(data.day))
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : '移出安排失败')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
   if (err) {
     return (
       <section className="todo" aria-label="今天要做">
@@ -211,7 +308,14 @@ export function TodayPanel() {
     if ('error' in c) courseErrors.push(c)
     else courseConflicts.push(c)
   }
-  const empty = entries.length === 0 && data.courses.length === 0
+  const favIds = new Set(data.favorites.map((i) => i.item_id))
+  const entryIds = new Set(entries.map((e) => e.item.item_id))
+  const extraFavorites = data.favorites.filter((i) => !entryIds.has(i.item_id))
+  const empty =
+    entries.length === 0 &&
+    data.courses.length === 0 &&
+    data.manual_tasks.length === 0 &&
+    data.favorites.length === 0
 
   return (
     <section className="todo" aria-label="今天要做">
@@ -240,10 +344,91 @@ export function TodayPanel() {
         <div className="todo__group">
           <h3 className="todo__label">要做的</h3>
           {entries.map((e) => (
-            <EntryRow key={e.item.item_id} entry={e} />
+            <EntryRow
+              key={e.item.item_id}
+              entry={e}
+              favorited={favIds.has(e.item.item_id)}
+              onFav={() => void toggleFav(e.item.item_id)}
+            />
           ))}
         </div>
       )}
+
+      {data.manual_tasks.length > 0 && (
+        <div className="todo__group">
+          <h3 className="todo__label">手工待办</h3>
+          {data.manual_tasks.map((t) => (
+            <ManualRow
+              key={t.task_id}
+              task={t}
+              busy={taskBusy}
+              onDelete={() => removeTask(t)}
+            />
+          ))}
+        </div>
+      )}
+
+      {extraFavorites.length > 0 && (
+        <div className="todo__group">
+          <h3 className="todo__label">收藏</h3>
+          {extraFavorites.map((item) => (
+            <FavoriteRow
+              key={item.item_id}
+              item={item}
+              busy={taskBusy}
+              onRemove={() => void toggleFav(item.item_id)}
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="todo__form">
+        <input
+          value={taskTitle}
+          onChange={(e) => setTaskTitle(e.target.value)}
+          placeholder="手工加一条待办"
+          aria-label="待办标题"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void addTask()
+          }}
+        />
+        <div className="todo__formrow">
+          <label className="todo__field">
+            预计
+            <input
+              type="number"
+              min={5}
+              max={1440}
+              step={5}
+              value={taskMinutes}
+              onChange={(e) => setTaskMinutes(Number(e.target.value))}
+              aria-label="预计分钟数"
+            />
+            分钟
+          </label>
+          <input
+            type="datetime-local"
+            value={taskDeadline}
+            onChange={(e) => setTaskDeadline(e.target.value)}
+            aria-label="截止时间（可选）"
+          />
+          <input
+            value={taskPlace}
+            onChange={(e) => setTaskPlace(e.target.value)}
+            placeholder="地点（可选）"
+            aria-label="地点（可选）"
+          />
+          <button
+            type="button"
+            className="todo__add"
+            onClick={addTask}
+            disabled={taskBusy}
+            aria-busy={taskBusy}
+          >
+            {taskBusy ? '保存中…' : '添加'}
+          </button>
+        </div>
+      </div>
 
       {empty && !data.courses_error && (
         <p className="todo__none">今天没有要行动的条目。</p>
@@ -397,10 +582,94 @@ export function TodayPanel() {
         </div>
       )}
 
-      {route && <RouteResult plan={route} />}
+      {route && (
+        <RouteResult plan={route} busy={taskBusy} onExclude={excludeStop} />
+      )}
       {routeMsg && <p className="todo__msg">{routeMsg}</p>}
       {msg && <p className="todo__msg">{msg}</p>}
     </section>
+  )
+}
+
+function FavoriteRow({
+  item,
+  busy,
+  onRemove,
+}: {
+  item: Item
+  busy: boolean
+  onRemove: () => void
+}) {
+  const due = item.deadline_ts !== null ? dueInfo(item.deadline_ts) : null
+  return (
+    <div className="todo__row">
+      <span className={`todo__time todo__time--${due?.level ?? 'start'}`}>
+        {due
+          ? due.text
+          : item.start_ts !== null
+            ? hmText(item.start_ts)
+            : '今天内'}
+      </span>
+      <span className="todo__body">
+        <span className="todo__title">{item.title}</span>
+        {item.place && (
+          <span className="todo__meta">
+            <IcPin />
+            {item.place}
+          </span>
+        )}
+      </span>
+      <button
+        type="button"
+        className="todo__del"
+        aria-label={`取消收藏：${item.title}`}
+        onClick={onRemove}
+        disabled={busy}
+      >
+        取消收藏
+      </button>
+    </div>
+  )
+}
+
+function ManualRow({
+  task,
+  busy,
+  onDelete,
+}: {
+  task: ManualTask
+  busy: boolean
+  onDelete: () => void
+}) {
+  const due = task.deadline_ts ? dueInfo(task.deadline_ts) : null
+  return (
+    <div className="todo__row">
+      <span className={`todo__time todo__time--${due?.level ?? 'start'}`}>
+        {due ? due.text : '今天内'}
+      </span>
+      <span className="todo__body">
+        <span className="todo__title">{task.title}</span>
+        <span className="todo__meta">
+          <IcClock />
+          预计 {task.duration_minutes} 分钟
+        </span>
+        {task.place && (
+          <span className="todo__meta">
+            <IcPin />
+            {task.place}
+          </span>
+        )}
+      </span>
+      <button
+        type="button"
+        className="todo__del"
+        aria-label={`删除待办：${task.title}`}
+        onClick={onDelete}
+        disabled={busy}
+      >
+        删除
+      </button>
+    </div>
   )
 }
 
@@ -423,7 +692,15 @@ function CourseRow({ course }: { course: Course }) {
   )
 }
 
-function EntryRow({ entry }: { entry: TodayEntry }) {
+function EntryRow({
+  entry,
+  favorited,
+  onFav,
+}: {
+  entry: TodayEntry
+  favorited: boolean
+  onFav: () => void
+}) {
   const due = entry.action === 'deadline' ? dueInfo(entry.action_ts) : null
   const color = kindColor(entry.item.kind)
   return (
@@ -435,6 +712,15 @@ function EntryRow({ entry }: { entry: TodayEntry }) {
         <span className="todo__title">
           <span className="todo__dot" style={{ background: color }} />
           {entry.item.title}
+          <button
+            type="button"
+            className="todo__fav"
+            aria-label={favorited ? '取消收藏' : '收藏'}
+            aria-pressed={favorited}
+            onClick={onFav}
+          >
+            <IcStar filled={favorited} />
+          </button>
         </span>
         {entry.item.place && (
           <span className="todo__meta">
@@ -453,14 +739,27 @@ function EntryRow({ entry }: { entry: TodayEntry }) {
   )
 }
 
-function RouteResult({ plan }: { plan: RoutePlanResponse }) {
+function RouteResult({
+  plan,
+  busy,
+  onExclude,
+}: {
+  plan: RoutePlanResponse
+  busy: boolean
+  onExclude: (key: string) => void
+}) {
   return (
     <div className="todo__routebox">
       <h3 className="todo__label">今日路线 · {STATUS[plan.status]}</h3>
       {plan.stops.length > 0 && (
         <ol className="todo__timeline">
           {plan.stops.map((s) => (
-            <StopRow key={s.key} stop={s} />
+            <StopRow
+              key={s.key}
+              stop={s}
+              busy={busy}
+              onExclude={() => onExclude(s.key)}
+            />
           ))}
         </ol>
       )}
@@ -493,7 +792,15 @@ function RouteResult({ plan }: { plan: RoutePlanResponse }) {
   )
 }
 
-function StopRow({ stop }: { stop: RouteStop }) {
+function StopRow({
+  stop,
+  busy,
+  onExclude,
+}: {
+  stop: RouteStop
+  busy: boolean
+  onExclude: () => void
+}) {
   return (
     <li className="todo__stop">
       <span className="todo__stoptime">{hmText(stop.start)}</span>
@@ -511,13 +818,28 @@ function StopRow({ stop }: { stop: RouteStop }) {
             从上一站约 {minutes(stop.travel_seconds)} 分钟 · {meters(stop.travel_meters)} 米
           </span>
         )}
-        {!stop.fixed && (
+        {!stop.fixed && stop.kind !== 'manual' && (
           <span className="todo__meta">
             <IcClock />
             按 30 分钟估算
           </span>
         )}
+        {stop.kind === 'manual' && (
+          <span className="todo__meta">
+            <IcClock />
+            预计 {Math.round((stop.end - stop.start) / 60)} 分钟
+          </span>
+        )}
       </span>
+      <button
+        type="button"
+        className="todo__stopdel"
+        aria-label={`移出今日安排：${stop.label}`}
+        onClick={onExclude}
+        disabled={busy}
+      >
+        移出
+      </button>
     </li>
   )
 }

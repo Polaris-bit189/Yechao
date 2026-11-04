@@ -390,6 +390,11 @@ def create_app(app_obj: Any) -> FastAPI:
             ],
             "courses": [view.course_out(c) for c in plan.courses],
             "courses_error": plan.courses_error,
+            "manual_tasks": [view.manual_task_out(t) for t in plan.manual_tasks],
+            "favorites": [
+                view.item_out(i, kinds=kinds, aliases=aliases, group_names=groups)
+                for i in plan.favorites
+            ],
             "duplicates": {str(k): v for k, v in plan.duplicates.items()},
             "conflicts": [_conflict_out(c) for c in plan.conflicts],
             "course_conflicts": [
@@ -434,6 +439,97 @@ def create_app(app_obj: Any) -> FastAPI:
             "warnings": list(result.warnings),
             "duplicates_removed": result.duplicates_removed,
         }
+
+    @api.post("/api/manual-tasks")
+    def create_manual_task(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """手工添加一条待办。"""
+        from yechao.application import manual as manual_uc
+
+        title = str(payload.get("title") or "")
+        if not title.strip():
+            raise ValidationError("待办标题不能为空", field="title")
+        duration = payload.get("duration_minutes")
+        if duration is None:
+            raise ValidationError("预计时长（分钟）不能为空", field="duration_minutes")
+        try:
+            minutes = float(duration)
+        except (TypeError, ValueError):
+            raise ValidationError(
+                "预计时长必须是数字（分钟）", field="duration_minutes"
+            ) from None
+
+        deadline = payload.get("deadline_ts")
+        if deadline in (None, ""):
+            deadline_ts = None
+        else:
+            try:
+                deadline_ts = int(deadline)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    "截止时间必须是 Unix 秒", field="deadline_ts"
+                ) from None
+
+        day = payload.get("day")
+        if day is not None and not isinstance(day, str):
+            raise ValidationError("day 必须是 YYYY-MM-DD", field="day")
+
+        task = manual_uc.create_manual_task(
+            app_obj.manual_deps(),
+            title=title,
+            duration_minutes=minutes,
+            place=str(payload.get("place") or ""),
+            detail=str(payload.get("detail") or ""),
+            deadline_ts=deadline_ts,
+            day=day,
+        )
+        return view.manual_task_out(task)
+
+    @api.delete("/api/manual-tasks/{task_id}")
+    def delete_manual_task(task_id: int) -> dict[str, Any]:
+        """软删一条手工待办。"""
+        from yechao.application import manual as manual_uc
+
+        ok = manual_uc.delete_manual_task(app_obj.manual_deps(), task_id)
+        if not ok:
+            raise NotFound(f"没有这条手工待办：{task_id}")
+        return {"deleted": True}
+
+    @api.get("/api/favorites")
+    def list_favorites() -> dict[str, Any]:
+        """所有收藏的 item_id（信息流星标用）。"""
+        return {"item_ids": sorted(app_obj.reader.favorite_item_ids())}
+
+    @api.post("/api/favorites")
+    def add_favorite(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """收藏一条已有条目。落在它自己的行动日；没有时间就落在今天。"""
+        from yechao.application import schedule as schedule_uc
+
+        raw = payload.get("item_id")
+        try:
+            item_id = int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError("item_id 必须是整数", field="item_id") from None
+        return schedule_uc.add_favorite(app_obj.schedule_deps(), item_id)
+
+    @api.delete("/api/favorites/{item_id}")
+    def remove_favorite(item_id: int) -> dict[str, Any]:
+        from yechao.application import schedule as schedule_uc
+
+        ok = schedule_uc.remove_favorite(app_obj.schedule_deps(), item_id)
+        if not ok:
+            raise NotFound(f"这条条目没有被收藏：{item_id}")
+        return {"removed": True}
+
+    @api.post("/api/schedule/exclude")
+    def exclude_schedule(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """把一条安排移出某一天。`manual:` 会软删手工待办；其余只记按天排除。"""
+        from yechao.application import schedule as schedule_uc
+
+        day = str(payload.get("day") or "")
+        key = str(payload.get("key") or "")
+        if not day or not key:
+            raise ValidationError("day 与 key 都不能为空", field="day")
+        return schedule_uc.exclude_from_schedule(app_obj.schedule_deps(), day, key)
 
     @api.post("/api/routes/plan")
     def plan_route(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:

@@ -100,6 +100,42 @@ CREATE INDEX IF NOT EXISTS idx_items_deadline ON items(deadline_ts);
 CREATE INDEX IF NOT EXISTS idx_items_start ON items(start_ts);
 CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
 
+-- 手工待办：用户直接输入，没有源消息、不过核验闸门。
+-- ※ 单独一张表，不塞进 `items` —— 那条表的核心判据是「这条有没有依据」。
+CREATE TABLE IF NOT EXISTS manual_tasks (
+    task_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    day              TEXT    NOT NULL,
+    title            TEXT    NOT NULL,
+    detail           TEXT,
+    place            TEXT,
+    deadline_ts      INTEGER,
+    duration_seconds INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL DEFAULT 0,
+    deleted          INTEGER NOT NULL DEFAULT 0,
+    deleted_at       INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_manual_tasks_day ON manual_tasks(day, deleted);
+
+-- 收藏：把已有条目加入「今日安排」。一条条目只收藏一次；软删后可以再收藏。
+CREATE TABLE IF NOT EXISTS favorites (
+    item_id    INTEGER PRIMARY KEY,
+    day        TEXT    NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    deleted    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorites_day ON favorites(day, deleted);
+
+-- 「移出今日安排」：按天记住被移出的 key（item: / course: / manual:），
+-- 重排时跳过。源条目本身不删。
+CREATE TABLE IF NOT EXISTS schedule_exclusions (
+    day        TEXT    NOT NULL,
+    ref_key    TEXT    NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, ref_key)
+);
+
 CREATE TABLE IF NOT EXISTS item_sources (
     item_id INTEGER NOT NULL,
     msg_id  INTEGER NOT NULL,

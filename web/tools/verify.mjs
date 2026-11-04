@@ -116,7 +116,7 @@ async function inspect(page, width, index) {
     const inputs = [...document.querySelectorAll('input, select, textarea')].filter(vis)
     const taps = [
       ...document.querySelectorAll(
-        '.rail__link, .rail__small, .rail__help, .tabs__btn, .row__act, .row__title button, .row__map, .mside__row, .themebox__row, .monthbar__nav, .remind button, .offlinebar__go, .updatebar__go, .todo__import, .todo__route, .todo__retry, .todo__confirm, .todo__cancel',
+        '.rail__link, .rail__small, .rail__help, .tabs__btn, .row__act, .row__title button, .row__map, .mside__row, .themebox__row, .monthbar__nav, .remind button, .offlinebar__go, .updatebar__go, .todo__import, .todo__route, .todo__retry, .todo__confirm, .todo__cancel, .todo__add, .todo__del, .sheet__fav, .todo__fav, .todo__stopdel',
       ),
     ].filter(vis)
     return {

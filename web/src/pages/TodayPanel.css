@@ -283,3 +283,137 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* ── 手工待办输入 ───────────────────────────────────────────── */
+
+.todo__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.todo__form input {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--fs-note);
+  min-width: 0;
+}
+
+.todo__formrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.todo__field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+}
+
+.todo__field input {
+  width: 5.5em;
+}
+
+.todo__add {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r2);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-note);
+}
+
+.todo__add:disabled {
+  opacity: 0.55;
+}
+
+.todo__del {
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+}
+
+.todo__del:hover {
+  color: var(--danger);
+  border-color: var(--line);
+}
+
+@media (max-width: 900px) {
+  .todo__formrow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .todo__form input,
+  .todo__add {
+    width: 100%;
+  }
+
+  .todo__field {
+    justify-content: space-between;
+  }
+}
+
+/* 移动端输入框字号必须 ≥16px（base.css 的规则会被更高优先级的
+   `.todo__form input` 盖掉，所以这里显式写一遍）。 */
+@media (max-width: 767px) {
+  .todo__form input,
+  .todo__field input {
+    font-size: 16px;
+  }
+}
+
+/* 收藏星标：嵌在标题里，触控目标仍然 44。 */
+.todo__fav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -12px -8px -12px 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-3);
+}
+
+.todo__fav[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+/* 路线结果里「移出今日安排」。 */
+.todo__stopdel {
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+}
+
+.todo__stopdel:hover {
+  color: var(--danger);
+  border-color: var(--line);
+}
+
+.todo__stopdel:disabled {
+  opacity: 0.55;
+}

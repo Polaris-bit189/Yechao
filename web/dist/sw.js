@@ -11,11 +11,11 @@
  *   · 新版本安装后**不自动 skipWaiting**：页面提示「新版本可用」，
  *     用户点了才接管并刷新一次。
  */
-const VERSION = '64f5909b3d73'
+const VERSION = '377d985de3ec'
 const PRECACHE = [
   "./",
-  "./assets/index-BjoZIPN0.css",
-  "./assets/index-Ch1fhJfL.js",
+  "./assets/index-CcPI38QW.css",
+  "./assets/index-DNY9H6QF.js",
   "./favicon.svg",
   "./icon-maskable.svg",
   "./icon-source.svg",

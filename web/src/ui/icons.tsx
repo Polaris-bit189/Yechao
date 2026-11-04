@@ -244,3 +244,17 @@ export const IcRecommend = ({ size = 15, className }: Props) =>
       <path d="M12.4 11.2v2.6M13.7 12.5h-2.6" />
     </>
   ))
+
+export const IcStar = ({
+  size = 13,
+  className,
+  filled = false,
+}: Props & { filled?: boolean }) => (
+  <svg
+    {...base(size)}
+    className={className}
+    fill={filled ? 'currentColor' : 'none'}
+  >
+    <path d="m8 2.2 1.7 3.5 3.8.55-2.75 2.68.65 3.8L8 10.9l-3.4 1.8.65-3.8L2.5 6.25l3.8-.55z" />
+  </svg>
+)

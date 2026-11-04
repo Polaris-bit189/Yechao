@@ -592,3 +592,34 @@
     transform: none;
   }
 }
+
+/* 星标：与「删除」共用 .row__tools，但 hover 不能是危险色。 */
+.row__tools .row__fav {
+  display: inline-flex;
+  align-items: center;
+  min-width: 28px;
+  min-height: 28px;
+  justify-content: center;
+}
+
+.row__tools .row__fav:hover {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+
+.sheet__fav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--fg-3);
+}
+
+.sheet__fav:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}

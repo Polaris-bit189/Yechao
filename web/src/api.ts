@@ -522,10 +522,53 @@ export interface TodayPage {
   courses: Course[]
   /** 非空 = 课表还没导入或读不出来。不要把它读成「今天没课」。 */
   courses_error: string | null
+  manual_tasks: ManualTask[]
+  favorites: Item[]
   duplicates: Record<string, number>
   conflicts: Conflict[]
   course_conflicts: Array<Conflict | { error: string }>
 }
+
+export interface ManualTask {
+  task_id: number
+  day: string
+  title: string
+  detail: string | null
+  place: string | null
+  deadline_ts: number | null
+  /** 用户填的「要做多久」。路线排期必须尊重它。 */
+  duration_minutes: number
+  created_at: number
+}
+
+export const createManualTask = (payload: {
+  title: string
+  duration_minutes: number
+  place?: string
+  detail?: string
+  deadline_ts?: number | null
+  day?: string
+}) => send<ManualTask>('/api/manual-tasks', 'POST', payload)
+
+export const deleteManualTask = (taskId: number) =>
+  send<{ deleted: boolean }>(`/api/manual-tasks/${taskId}`, 'DELETE')
+
+export const getFavorites = () =>
+  get<{ item_ids: number[] }>('/api/favorites')
+
+export const addFavorite = (itemId: number) =>
+  send<{ item_id: number; day: string }>('/api/favorites', 'POST', {
+    item_id: itemId,
+  })
+
+export const removeFavorite = (itemId: number) =>
+  send<{ removed: boolean }>(`/api/favorites/${itemId}`, 'DELETE')
+
+export const excludeSchedule = (day: string, key: string) =>
+  send<{ excluded: boolean; key: string }>('/api/schedule/exclude', 'POST', {
+    day,
+    key,
+  })
 
 export interface CourseImportResponse {
   applied: boolean
@@ -574,7 +617,7 @@ export interface RoutePreview {
 
 export interface RouteStop {
   key: string
-  kind: 'course' | 'attend' | 'todo'
+  kind: 'course' | 'attend' | 'todo' | 'manual'
   label: string
   place: string | null
   start: number

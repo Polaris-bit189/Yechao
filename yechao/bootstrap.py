@@ -664,6 +664,26 @@ class App:
             config=self.config,
             courses=self.load_courses(),
             clock=self.clock,
+            manual=self.reader,
+            favorites=self.reader,
+            exclusions=self.reader,
+        )
+
+    def manual_deps(self) -> Any:
+        """手工待办用例的依赖包。写路径用读写连接。"""
+        from yechao.application import manual as manual_uc
+
+        return manual_uc.ManualDeps(store=self.store, clock=self.clock)
+
+    def schedule_deps(self) -> Any:
+        """收藏 / 移出安排用例的依赖包。"""
+        from yechao.application import schedule as schedule_uc
+
+        return schedule_uc.ScheduleDeps(
+            store=self.store,
+            reader=self.reader,
+            items=self.reader,
+            clock=self.clock,
         )
 
     def route_deps(self) -> Any:
