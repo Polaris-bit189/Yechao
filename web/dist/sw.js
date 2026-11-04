@@ -11,11 +11,11 @@
  *   · 新版本安装后**不自动 skipWaiting**：页面提示「新版本可用」，
  *     用户点了才接管并刷新一次。
  */
-const VERSION = '52a43e77b5be'
+const VERSION = '64f5909b3d73'
 const PRECACHE = [
   "./",
-  "./assets/index-C4SxC_1u.js",
-  "./assets/index-Cs1FPmxa.css",
+  "./assets/index-BjoZIPN0.css",
+  "./assets/index-Ch1fhJfL.js",
   "./favicon.svg",
   "./icon-maskable.svg",
   "./icon-source.svg",
@@ -88,7 +88,11 @@ function isCacheableApi(url) {
     )
   }
   if (path.startsWith('/api/items/')) return true
-  return ['/api/calendar', '/api/categories', '/api/persons', '/api/groups', '/api/urgent'].includes(path)
+  if (path === '/api/recommendations') {
+    // 手动刷新必须绕缓存；只缓存默认参数的推荐结果。
+    return url.searchParams.get('refresh') !== '1'
+  }
+  return ['/api/calendar', '/api/categories', '/api/persons', '/api/groups', '/api/urgent', '/api/today'].includes(path)
 }
 
 async function rememberApi(request, response) {

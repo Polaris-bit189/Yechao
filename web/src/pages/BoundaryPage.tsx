@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getPrivacy, type PrivacyResponse } from '../api'
+import { mdhmText } from '../lib/time'
 import { IcShield, IcWarn } from '../ui/icons'
 import './BoundaryPage.css'
 
@@ -59,6 +60,31 @@ export function BoundaryPage() {
     <div className="wrap">
       {head}
 
+      {data.preference && (
+        <section className="bound__scope">
+          <h2 className="seclabel">偏好画像与出网</h2>
+          <p>
+            画像版本 {data.preference.profile_version || '—'} ·{' '}
+            {data.preference.signal_count} 条信号 · 存储范围：{data.preference.storage_scope}
+          </p>
+          <p>
+            最近分析：
+            {data.preference.last_analysis_at
+              ? mdhmText(data.preference.last_analysis_at)
+              : '暂无记录'}
+            {' · '}最近出网：
+            {data.preference.has_records
+              ? `${mdhmText(data.preference.last_egress_at ?? 0)}（${
+                  data.preference.egress_field_classes.join('、') || '未分类字段'
+                }）`
+              : '暂无出网记录'}
+          </p>
+          <p>
+            模型分析：{data.preference.model_analysis ? '已允许（只发脱敏字段）' : '未启用'}
+          </p>
+        </section>
+      )}
+
       {data.records === 0 ? (
         <div className="bound__none">
           <p>还没有留下出网痕迹。</p>
@@ -72,10 +98,19 @@ export function BoundaryPage() {
               <strong>{data.clean ? '出网文本核验通过' : '出网文本查出泄漏'}</strong>
             </div>
             <p className="verdict__text">
-              夜抄送到外面的，只有脱敏之后的结构化结果。下面这些数字是每次出网时自动记下的账
+              夜抄送到外面的，是脱敏之后的结构化条目；路线规划是另一条出网路径，
+              确认后只发脱敏后的地点文字与坐标。下面这些数字是每次出网时自动记下的账
               —— 记的是条数与指纹，正文本身一个字都不留。
             </p>
           </section>
+
+          <p className="bound__scope">
+            <strong>路线规划</strong>：只有你点「确认并规划」之后，才会把
+            <strong>脱敏后的地点文字</strong>和<strong>坐标</strong>发给 OpenStreetMap；
+            标题、详情、人物、群名、原因不出网，时间与紧急度只在本机参与排序。
+            地图请求同样写审计（<code>map_geocode</code> / <code>map_route</code>），
+            只记请求次数、字数与指纹，不记地点原文或坐标。
+          </p>
 
           <div className="stats">
             <Box

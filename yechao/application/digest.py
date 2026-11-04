@@ -50,8 +50,8 @@ from yechao.domain.models import Digest, Item
 # 机械行则说明「这一格没有模型写的版本」。混成一类会让「模型没跑成」与
 # 「模型跑了但有行没对上」看起来一样。
 
-MODEL_FAILED = "model_failed"        # 模型这一路整批失败
-LINE_UNMATCHED = "line_unmatched"    # 模型写的行回连不到条目
+MODEL_FAILED = "model_failed"  # 模型这一路整批失败
+LINE_UNMATCHED = "line_unmatched"  # 模型写的行回连不到条目
 LINE_MECHANICAL = "line_mechanical"  # 这一行的正文是机械行（没有模型版本）
 
 
@@ -92,12 +92,14 @@ def _response_schema() -> dict[str, Any]:
 
 @dataclass
 class DigestDeps:
-    items: Any       # ItemRepository
-    digests: Any     # DigestRepository
-    model: Any       # ModelClient
-    clock: Any       # Clock
-    config: Any      # ConfigStore
-    audit: Any       # EgressAudit
+    items: Any  # ItemRepository
+    digests: Any  # DigestRepository
+    model: Any  # ModelClient
+    clock: Any  # Clock
+    config: Any  # ConfigStore
+    audit: Any  # EgressAudit
+    #: 可选：个性化推荐位依赖；失败不得阻塞日报正文。
+    preference: Any = None
 
 
 @dataclass
@@ -149,7 +151,9 @@ def run(
     group_names = {g.id: g.name for g in deps.config.groups() if g.name}
     if group_names:
         items = [
-            dataclasses.replace(it, group_name=group_names.get(it.group_id, it.group_name))
+            dataclasses.replace(
+                it, group_name=group_names.get(it.group_id, it.group_name)
+            )
             for it in items
         ]
 
@@ -268,10 +272,18 @@ def run(
         model_sent=0 if (outcome.failure or not model_path) else len(items),
         entries=outcome.ledger.entries,
     )
-    new_id = deps.digests.insert_digest(
-        digest, [it.item_id for it in items], run=run
-    )
+    new_id = deps.digests.insert_digest(digest, [it.item_id for it in items], run=run)
     outcome.run_id = run.run_id
+
+    if deps.preference is not None:
+        try:
+            from yechao.application.preference import digest_slot
+
+            slot = digest_slot(deps.preference)
+            deps.preference.signals.replace_digest_slot(new_id, slot["items"])
+        except Exception:
+            # 推荐位是增强能力：失败时留空并说明原因，正文照常可用。
+            pass
     import dataclasses
 
     outcome.digest = dataclasses.replace(digest, digest_id=new_id)

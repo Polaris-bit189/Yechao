@@ -34,7 +34,7 @@ const negativeTap = process.env.NEGATIVE_TAP === '1'
 const negativeMenu = process.env.NEGATIVE_MENU === '1'
 const negativeLabel = process.env.NEGATIVE_LABEL === '1'
 
-const PAGES = ['日报', '信息流', '类目', '日历', '隐私', '配置']
+const PAGES = ['日报', '推荐', '信息流', '类目', '日历', '隐私', '配置']
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}]/u
 
 const violations = []
@@ -116,7 +116,7 @@ async function inspect(page, width, index) {
     const inputs = [...document.querySelectorAll('input, select, textarea')].filter(vis)
     const taps = [
       ...document.querySelectorAll(
-        '.rail__link, .rail__small, .rail__help, .tabs__btn, .row__act, .row__title button, .row__map, .mside__row, .themebox__row, .monthbar__nav, .remind button, .offlinebar__go, .updatebar__go',
+        '.rail__link, .rail__small, .rail__help, .tabs__btn, .row__act, .row__title button, .row__map, .mside__row, .themebox__row, .monthbar__nav, .remind button, .offlinebar__go, .updatebar__go, .todo__import, .todo__route, .todo__retry, .todo__confirm, .todo__cancel',
       ),
     ].filter(vis)
     return {
@@ -146,7 +146,7 @@ async function inspect(page, width, index) {
   if (width < 768) {
     if (r.railPos !== 'sticky') fail(`${where}: rail ${r.railPos} ≠ sticky`)
     if (r.railDir !== 'row') fail(`${where}: rail 方向 ${r.railDir} ≠ row`)
-    if (width === 320 && index === 5 && r.docW !== 320) fail(`320px 配置: scrollWidth ${r.docW} ≠ 320`)
+    if (width === 320 && index === 6 && r.docW !== 320) fail(`320px 配置: scrollWidth ${r.docW} ≠ 320`)
     for (const fs of r.inputFs) {
       if (parseFloat(fs) < 16) fail(`${where}: 输入字号 ${fs} < 16px`)
     }
@@ -154,12 +154,12 @@ async function inspect(page, width, index) {
       if (t.w < 44 || t.h < 44) fail(`${where}: ${t.cls} ${t.w}×${t.h} < 44`)
     }
     if (index === 0 && r.dayDateFs !== '26px') fail(`${where}: 日期字号 ${r.dayDateFs} ≠ 26px`)
-    if (index === 1) {
+    if (index === 2) {
       if (r.chipsWrap !== 'nowrap') fail(`${where}: chips flex-wrap=${r.chipsWrap} ≠ nowrap`)
       if (!r.rowAct) fail(`${where}: 移动「操作」按钮未显示`)
       if (r.rowTools !== 'none') fail(`${where}: 桌面行内工具仍在（${r.rowTools}）`)
     }
-    if (index === 3) {
+    if (index === 4) {
       if (r.gridCols !== 7) fail(`${where}: 日历列数 ${r.gridCols} ≠ 7`)
       if (r.gridW > r.gridParentW + 1) fail(`${where}: 日历网格 ${r.gridW} > 容器 ${r.gridParentW}`)
     }
@@ -207,7 +207,7 @@ async function inspect(page, width, index) {
     if (r.railPos !== 'fixed' || r.railW !== '224px' || r.mainML !== '224px') {
       fail(`${where}: 桌面几何退化 rail=${r.railPos}/${r.railW} mainML=${r.mainML}`)
     }
-    if (index === 1) {
+    if (index === 2) {
       if (r.rowTools === 'none') fail(`${where}: 桌面行内工具被隐藏`)
       if (r.rowAct) fail(`${where}: 移动「操作」按钮出现在桌面`)
     }

@@ -42,6 +42,7 @@ type Tab =
   | 'llm'
   | 'categories'
   | 'consent'
+  | 'pref'
   | 'reorder'
   | 'pack'
 
@@ -57,6 +58,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'categories', label: '类目' },
   // 「授权」紧挨着「数据源」：它管的就是那几个带凭据的源能不能启动。
   { id: 'consent', label: '授权' },
+  { id: 'pref', label: '偏好' },
   { id: 'reorder', label: '重排' },
   { id: 'pack', label: '导入导出' },
 ]
@@ -113,6 +115,24 @@ export function SetupPage({ onChanged }: { onChanged: () => void }) {
       {tab === 'llm' && <Llm onChanged={onChanged} />}
       {tab === 'categories' && <Categories onChanged={onChanged} />}
       {tab === 'consent' && <Consent />}
+      {tab === 'pref' && (
+        <section className="pane">
+          <h2 className="seclabel">偏好设置</h2>
+          <p className="quiet">
+            偏好、暂停、清空画像与导出都在「推荐」页底部维护，
+            这里只保留入口，避免同一份设置在两个页面各写一份表单。
+          </p>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              window.location.hash = 'recommend'
+            }}
+          >
+            前往推荐页
+          </button>
+        </section>
+      )}
       {tab === 'reorder' && <Reorder onChanged={onChanged} />}
       {tab === 'pack' && <Pack />}
     </div>

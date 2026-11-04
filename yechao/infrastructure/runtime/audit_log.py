@@ -60,19 +60,25 @@ SUFFIX = ".jsonl"
 #: 白名单要求每加一项都得显式写下「为什么这一项不泄漏」。
 ALLOWED_KEYS: frozenset[str] = frozenset(
     {
-        "surface",       # 出网点：refine / digest / reorder
-        "batch",         # 第几批
-        "group_id",      # 群号（不是内容）
-        "day",           # 日报的日期
-        "messages",      # 覆盖了多少条消息/条目
-        "chars",         # 出网文本的字符数
-        "num_placeholders",    # 抹了多少处号码
-        "name_placeholders",   # 抹了多少处姓名
-        "names_checked",       # **比对了几个姓名**（形态二的关键）
-        "name_hits",           # 名单里的姓名命中次数（目标恒为 0）
-        "num_hits",            # 号码命中次数（目标恒为 0）
-        "sha256",        # 文本指纹
-        "ts",            # 记录时刻
+        "surface",  # 出网点：refine / digest / reorder
+        "batch",  # 第几批
+        "group_id",  # 群号（不是内容）
+        "day",  # 日报的日期
+        "messages",  # 覆盖了多少条消息/条目
+        "chars",  # 出网文本的字符数
+        "num_placeholders",  # 抹了多少处号码
+        "name_placeholders",  # 抹了多少处姓名
+        "names_checked",  # **比对了几个姓名**（形态二的关键）
+        "name_hits",  # 名单里的姓名命中次数（目标恒为 0）
+        "num_hits",  # 号码命中次数（目标恒为 0）
+        "sha256",  # 文本指纹
+        "ts",  # 记录时刻
+        # ※ `field_classes` 是**类别名**（title/detail/kind/event_ts/place_class），
+        # 不是内容本身；它回答「这次发了哪几类字段」，不含任何原文。
+        "field_classes",
+        # ※ `endpoint_class` 只取 local / cloud 两个值（由 base_url 主机名判定）。
+        # 它回答「发到了本机还是云端」，既不是地址也不是凭据。
+        "endpoint_class",
     }
 )
 

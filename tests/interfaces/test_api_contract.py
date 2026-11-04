@@ -427,6 +427,10 @@ PRIVACY_FIELDS = {
     "known_name_hits", "names_checked", "names_were_checked",
     "num_hits", "name_placeholders", "num_placeholders",
     "clean", "dirty", "hint",
+    # 偏好画像组件的隐私摘要；由另一条线加进 `/api/privacy`，前端类型里是
+    # `preference?: PrivacyPreference`。这里必须一起更新，否则契约测试会把
+    # 「后端多给了一段」读成字段漂移。
+    "preference",
 }
 
 
@@ -617,3 +621,72 @@ def test_未接线的功能返回_501(client) -> None:
 
     print("NotWired 的默认文案：", str(NotWired()))
     assert str(NotWired())
+
+
+# ── /api/today 与课表导入 ───────────────────────────────────────────
+
+
+def test_今日端点只列行动条目并区分课表缺失(client) -> None:
+    """`/api/today` 的窗口按 `start_ts` **或** `deadline_ts` 取。
+
+    ※ 这里种的两条：一条 todo 有截止日，一条普通条目没有 ——
+    后者不能出现在待做栏。课表文件不存在时 `courses_error` 必须非空，
+    不能把「还没导入」说成「今天没课」。
+    """
+    from yechao.domain.days import Clock
+
+    day = Clock().day_of(1793700000)
+    st, body = client.get(f"/api/today?day={day}")
+    assert st == 200
+    assert body["day"] == day
+    assert set(body) >= {
+        "day", "window", "entries", "courses", "courses_error",
+        "duplicates", "conflicts", "course_conflicts",
+    }
+    titles = [e["item"]["title"] for e in body["entries"]]
+    assert "交材料" in titles
+    assert "普通条目" not in titles
+    assert body["entries"][0]["action"] == "deadline"
+    assert body["courses_error"]
+
+
+def test_课表导入_预览不写_确认才写(client) -> None:
+    csv = "label,date,start,end,place\n高等数学,2026-11-04,08:00,09:00,教三\n"
+
+    st, preview = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": csv, "apply": False},
+    )
+    assert st == 200
+    assert preview["applied"] is False
+    assert preview["count"] == 1
+    # 预览不写盘：今天仍然没有课表
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses"] == []
+    assert today["courses_error"]
+
+    st, applied = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": csv, "apply": True},
+    )
+    assert st == 200
+    assert applied["applied"] is True
+    assert applied["count"] == 1
+
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses_error"] is None
+    assert [c["label"] for c in today["courses"]] == ["高等数学"]
+    assert today["courses"][0]["place"] == "教三"
+
+
+def test_课表导入_坏文件_400_且不落盘(client) -> None:
+    bad = "label,date\n高数,2026-11-04\n"
+    st, body = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": bad, "apply": True},
+    )
+    assert st == 400
+    assert "表头" in body["detail"]
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses"] == []
+    assert today["courses_error"]

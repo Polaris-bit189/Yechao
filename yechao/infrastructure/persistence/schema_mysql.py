@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS `items` (
     PRIMARY KEY (`item_id`),
     KEY `idx_items_event` (`event_ts`),
     KEY `idx_items_deadline` (`deadline_ts`),
+    KEY `idx_items_start` (`start_ts`),
     KEY `idx_items_kind` (`kind`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -196,4 +197,166 @@ CREATE TABLE IF NOT EXISTS `kvs` (
     `value` MEDIUMTEXT   NOT NULL,
     PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ── 个性化偏好（MySQL 方言）───────────────────────────────────────
+--
+-- ※ 只新增表，不改既有表。表名与列名与 `schema.py` 保持一致；
+-- 差异只在类型与索引写法。
+
+CREATE TABLE IF NOT EXISTS `preference_signals` (
+    `signal_id`        VARCHAR(64)  NOT NULL,
+    `client_event_id`  VARCHAR(128) NOT NULL,
+    `item_id`          BIGINT       NOT NULL,
+    `signal_type`      VARCHAR(32)  NOT NULL,
+    `occurred_at`      BIGINT       NOT NULL,
+    `source_surface`   VARCHAR(32)  NOT NULL DEFAULT 'recommend',
+    `reason_code`      VARCHAR(32)  NULL,
+    `old_kind`         VARCHAR(64)  NULL,
+    `new_kind`         VARCHAR(64)  NULL,
+    `duration_ms`      INT          NOT NULL DEFAULT 0,
+    `revocable`        TINYINT      NOT NULL DEFAULT 1,
+    `revoked`          TINYINT      NOT NULL DEFAULT 0,
+    `revoked_at`       BIGINT       NULL,
+    `item_invalidated` TINYINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (`signal_id`),
+    UNIQUE KEY `uq_pref_signals_client` (`client_event_id`),
+    KEY `idx_pref_signals_item` (`item_id`, `signal_type`, `occurred_at`),
+    KEY `idx_pref_signals_occurred` (`occurred_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_signal_dimensions` (
+    `signal_id`      VARCHAR(64) NOT NULL,
+    `dimension_type` VARCHAR(32) NOT NULL,
+    `dimension_key`  VARCHAR(64) NOT NULL,
+    `occurred_at`    BIGINT      NOT NULL,
+    `weight`         DOUBLE      NOT NULL,
+    `evidence_class` VARCHAR(16) NOT NULL,
+    PRIMARY KEY (`signal_id`, `dimension_type`, `dimension_key`),
+    KEY `idx_pref_sig_dims` (`dimension_type`, `dimension_key`, `occurred_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_profiles` (
+    `profile_version`      BIGINT      NOT NULL,
+    `generated_at`         BIGINT      NOT NULL,
+    `status`               VARCHAR(16) NOT NULL DEFAULT 'cold_start',
+    `signal_count`         INT         NOT NULL DEFAULT 0,
+    `decay_half_life_days` INT         NOT NULL DEFAULT 30,
+    `used_model`           TINYINT     NOT NULL DEFAULT 0,
+    `model_endpoint_class` VARCHAR(16) NULL,
+    `model_failure_code`   VARCHAR(64) NULL,
+    `is_active`            TINYINT     NOT NULL DEFAULT 0,
+    PRIMARY KEY (`profile_version`),
+    KEY `uq_pref_profiles_active` (`is_active`),
+    KEY `idx_pref_profiles_generated` (`generated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_dimensions` (
+    `profile_version` INTEGER NOT NULL,
+    `dimension_type`  VARCHAR(32) NOT NULL,
+    `dimension_key`   VARCHAR(64) NOT NULL DEFAULT '',
+    `label`           VARCHAR(255) NOT NULL DEFAULT '',
+    `band`            VARCHAR(32) NOT NULL DEFAULT 'neutral',
+    `confidence`      VARCHAR(16) NOT NULL DEFAULT 'low',
+    `learning_count`  INT NOT NULL DEFAULT 0,
+    `explicit_count`  INT NOT NULL DEFAULT 0,
+    `learning_mass`   DOUBLE NOT NULL DEFAULT 0,
+    `explicit_mass`   DOUBLE NOT NULL DEFAULT 0,
+    `score`           DOUBLE NOT NULL DEFAULT 0,
+    `last_evidence_at` BIGINT NOT NULL DEFAULT 0,
+    `manual_override` VARCHAR(16) NULL,
+    PRIMARY KEY (`profile_version`, `dimension_type`, `dimension_key`),
+    KEY `idx_pref_dims_profile` (`profile_version`, `dimension_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_dimension_state` (
+    `dimension_type`   VARCHAR(32) NOT NULL,
+    `dimension_key`    VARCHAR(64) NOT NULL,
+    `score`            DOUBLE NOT NULL DEFAULT 0,
+    `last_decay_at`    BIGINT NOT NULL DEFAULT 0,
+    `learning_count`   INT NOT NULL DEFAULT 0,
+    `explicit_count`   INT NOT NULL DEFAULT 0,
+    `learning_mass`    DOUBLE NOT NULL DEFAULT 0,
+    `explicit_mass`    DOUBLE NOT NULL DEFAULT 0,
+    `last_evidence_at` BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`dimension_type`, `dimension_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_item_state` (
+    `item_id`       BIGINT NOT NULL,
+    `read_at`       BIGINT NULL,
+    `read_surface`  VARCHAR(32) NULL,
+    `snoozed_until` BIGINT NULL,
+    `blocked_until` BIGINT NULL,
+    `block_reason`  VARCHAR(32) NULL,
+    `updated_at`    BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`item_id`),
+    KEY `idx_pref_item_blocked` (`blocked_until`),
+    KEY `idx_pref_item_snoozed` (`snoozed_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_overrides` (
+    `override_id`    BIGINT NOT NULL AUTO_INCREMENT,
+    `dimension_type` VARCHAR(32) NOT NULL,
+    `dimension_key`  VARCHAR(64) NOT NULL,
+    `direction`      VARCHAR(16) NOT NULL,
+    `set_at`         BIGINT NOT NULL,
+    `expires_at`     BIGINT NULL,
+    `revoked`        TINYINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`override_id`),
+    KEY `idx_pref_overrides` (`dimension_type`, `dimension_key`, `revoked`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_recommendation_runs` (
+    `run_id`              VARCHAR(64) NOT NULL,
+    `generated_at`        BIGINT NOT NULL,
+    `profile_version`     BIGINT NULL,
+    `candidate_total`     INT NOT NULL DEFAULT 0,
+    `candidate_considered` INT NOT NULL DEFAULT 0,
+    `returned`            INT NOT NULL DEFAULT 0,
+    `degraded`            TINYINT NOT NULL DEFAULT 0,
+    `degrade_code`        VARCHAR(32) NULL,
+    `empty_reason`        VARCHAR(32) NULL,
+    `duration_ms`         INT NOT NULL DEFAULT 0,
+    `manual_refresh`      TINYINT NOT NULL DEFAULT 0,
+    `no_change`           TINYINT NOT NULL DEFAULT 0,
+    `filter_counts`       TEXT NOT NULL,
+    `candidate_fingerprint` VARCHAR(64) NOT NULL DEFAULT '',
+    PRIMARY KEY (`run_id`),
+    KEY `idx_pref_runs_generated` (`generated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_impressions` (
+    `impression_id` BIGINT NOT NULL AUTO_INCREMENT,
+    `item_id`       BIGINT NOT NULL,
+    `rank`          INT NOT NULL,
+    `profile_version` BIGINT NOT NULL DEFAULT 0,
+    `shown_at`      BIGINT NOT NULL,
+    `surface`       VARCHAR(32) NOT NULL DEFAULT 'recommend',
+    `clicked`       TINYINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`impression_id`),
+    KEY `idx_pref_impressions_item` (`item_id`, `shown_at`),
+    KEY `idx_pref_impressions_shown` (`shown_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `digest_recommendations` (
+    `digest_id`  BIGINT NOT NULL,
+    `rank`       INT NOT NULL,
+    `item_id`    BIGINT NOT NULL,
+    `reason_code` VARCHAR(32) NOT NULL DEFAULT 'generic_time',
+    `reason_text` VARCHAR(255) NOT NULL DEFAULT '',
+    `overdue`    TINYINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`digest_id`, `rank`),
+    KEY `idx_digest_recommendations_digest` (`digest_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preference_actions` (
+    `audit_id`   BIGINT NOT NULL AUTO_INCREMENT,
+    `at`         BIGINT NOT NULL,
+    `action`     VARCHAR(32) NOT NULL,
+    `result`     VARCHAR(32) NOT NULL DEFAULT '',
+    `detail_code` VARCHAR(64) NOT NULL DEFAULT '',
+    PRIMARY KEY (`audit_id`),
+    KEY `idx_pref_actions_at` (`at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 """

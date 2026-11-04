@@ -128,6 +128,23 @@ def init_db(path: str | Path) -> None:
         conn.close()
 
 
+def ensure_schema(path: str | Path) -> None:
+    """旧库升级：只补建缺失的表/索引，**不重建全文索引**。
+
+    ※ 与 MySQL 一致：那边每次启动都 `CREATE TABLE IF NOT EXISTS`，新加的
+    表（例如偏好画像的 `preference_*`）在旧库上会自动出现。SQLite 原来只在
+    库文件**不存在**时才建表 —— 于是旧库配上新代码会在第一次读新表时报
+    `no such table`，而那是一条 500。
+    """
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(path)
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """一个事务。
@@ -561,6 +578,24 @@ class SqliteStore:
             extra += " AND i.deadline_ts < ?"
             args.append(_as_ts(until))
         rows, _ = self._item_query(extra=extra, args=args)
+        return rows
+
+    def items_in_window(self, *, since: int, until: int) -> list[Any]:
+        """`start_ts` 或 `deadline_ts` 落在窗口内的可见条目。
+
+        ※ 这是**并集**：一条同时有开始时刻和截止日的条目只会出现一次
+        （`_item_query` 是按行查的），但两个条件任意一个命中就返回。
+        """
+        rows, _ = self._item_query(
+            extra=(
+                "AND ("
+                "(i.start_ts IS NOT NULL AND i.start_ts >= ? AND i.start_ts < ?)"
+                " OR "
+                "(i.deadline_ts IS NOT NULL AND i.deadline_ts >= ? AND i.deadline_ts < ?)"
+                ")"
+            ),
+            args=[since, until, since, until],
+        )
         return rows
 
     def search(self, **filters: Any) -> tuple[list[Any], int]:

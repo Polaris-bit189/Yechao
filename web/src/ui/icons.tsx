@@ -235,3 +235,12 @@ export const IcBriefcase = ({ size = 13, className }: Props) =>
       <path d="M2.4 8.9h11.2" />
     </>
   ))
+// ── 推荐 ────────────────────────────────────────────────────
+
+export const IcRecommend = ({ size = 15, className }: Props) =>
+  mk(size, className, (
+    <>
+      <path d="M8 2.2 9.6 6l3.8 1.6L9.6 9.2 8 13l-1.6-3.8L2.6 7.6 6.4 6z" />
+      <path d="M12.4 11.2v2.6M13.7 12.5h-2.6" />
+    </>
+  ))

@@ -1,0 +1,18 @@
+# 夜抄 · 课表模板
+#
+# 课表不是条目，也不进主库；它存在 <config-dir>/courses.toml。
+#
+# 推荐用导入命令生成，不要手写：
+#   python -m yechao courses import 课表.ics
+#   python -m yechao courses import 课表.csv
+#   python -m yechao courses import 课表.xlsx
+#
+# 导入后的文件长这样（start/end 是 Unix 秒；place 可省略）：
+#
+# [[course]]
+# label = "高等数学"
+# start = 1790000000
+# end = 1790003600
+# place = "教三-201"
+#
+# ※ 本文件没有 [[course]] 时表示「课表是空的」，不是错误。

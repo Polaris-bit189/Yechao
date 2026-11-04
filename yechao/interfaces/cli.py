@@ -55,6 +55,7 @@ COMMANDS = (
     "cloud",
     "ledger",
     "consent",
+    "courses",
 )
 
 #: 默认端口。
@@ -80,6 +81,7 @@ USAGE = """\
   python -m yechao metrics    端到端指标（对合成语料的真值）
   python -m yechao doctor     自检：环境、配置、库、模型端点
   python -m yechao consent    第三方账号授权协议（看正文、看状态、接受）
+  python -m yechao courses    课表（看状态、导入 .ics/.csv/.xlsx）
 
 通用选项：
   --data-dir DIR    数据目录（默认 data/）
@@ -146,7 +148,7 @@ def _fail(msg: str) -> None:
 #:
 #: ※ 白名单而不是「全都收」：解析器收宽了，`python -m yechao demo adta`
 #: 就会被静默放过 —— 而那是一个拼错的开关，下一步是「去改命令行」。
-_TAKES_POSITIONAL = frozenset({"consent"})
+_TAKES_POSITIONAL = frozenset({"consent", "courses"})
 
 
 class Args:
@@ -1720,6 +1722,79 @@ def _corpus_messages() -> tuple[Any, ...]:
     return messages()
 
 
+def _cmd_courses(args: Args) -> int:
+    """课表：看状态、导入 .ics / .csv / .xlsx。
+
+    ※ `--dry-run` = 只解析、不写盘（与导入预览同一条路）。
+    """
+    action = args.rest[0] if args.rest else ""
+    if action not in ("", "import"):
+        _fail(f"不认识的子命令：{action}")
+        _say("  用法：python -m yechao courses              看当前课表")
+        _say("        python -m yechao courses import FILE  导入课表")
+        return 2
+
+    st = _settings_from(args)
+    from yechao.bootstrap import make_app_or_explain
+
+    app = make_app_or_explain(settings=st)
+    try:
+        if action == "":
+            courses = app.load_courses()
+            if courses is None:
+                _warn("课表还没导入，或文件读不出来")
+                _say("  导入：python -m yechao courses import 课表.ics")
+                return 1
+            _ok(f"课表 {len(courses)} 节")
+            for c in courses[:10]:
+                _say(f"  {c.start} → {c.end}  {c.label}"
+                     + (f"  @ {c.place}" if c.place else ""))
+            if len(courses) > 10:
+                _say(f"  ……还有 {len(courses) - 10} 节")
+            return 0
+
+        if len(args.rest) < 2:
+            _fail("缺文件路径")
+            _say("  用法：python -m yechao courses import 课表.ics")
+            return 2
+        path = Path(args.rest[1]).expanduser()
+        if not path.exists():
+            _fail(f"文件不存在：{path}")
+            return 2
+
+        suffix = path.suffix.lower()
+        if suffix == ".xlsx":
+            import base64
+
+            content = ""
+            content_base64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        elif suffix in (".ics", ".csv"):
+            content = path.read_text(encoding="utf-8-sig")
+            content_base64 = ""
+        else:
+            _fail("只支持 .ics / .csv / .xlsx")
+            return 2
+
+        result = app.import_courses(
+            fmt="auto",
+            content=content,
+            content_base64=content_base64,
+            filename=path.name,
+            apply=not args.dry_run,
+        )
+        _ok(
+            f"识别到 {len(result.courses)} 节"
+            + ("" if result.applied else "（--dry-run，未写盘）")
+        )
+        if result.duplicates_removed:
+            _say(f"  去重 {result.duplicates_removed} 节")
+        for w in result.warnings:
+            _warn(w)
+        return 0
+    finally:
+        app.close()
+
+
 # ── 入口 ────────────────────────────────────────────────────────────
 
 
@@ -1735,6 +1810,7 @@ _HANDLERS = {
     "serve": _cmd_serve,
     "ledger": _cmd_ledger,
     "consent": _cmd_consent,
+    "courses": _cmd_courses,
 }
 
 
@@ -1769,10 +1845,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         _fail(f"--fresh 只对 demo 有意义（当前命令：{args.command}）")
         return 2
 
-    if args.dry_run and args.command != "cloud":
-        # ※ 同 `--fresh` / `--source`：**_dry-run 是个「不发请求」的开关**，
-        # 静默忽略它的后果是「用户以为什么都没发，实际全跑了」。
-        _fail(f"--dry-run 只对 cloud 有意义（当前命令：{args.command}）")
+    if args.dry_run and args.command not in ("cloud", "courses"):
+        # ※ 同 `--fresh` / `--source`：**_dry-run 是个「不发请求/不写盘」的
+        # 开关**，静默忽略它的后果是「用户以为什么都没做，实际全跑了」。
+        _fail(f"--dry-run 只对 cloud / courses 有意义（当前命令：{args.command}）")
         return 2
 
     if args.source and args.command != "ingest":

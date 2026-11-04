@@ -29,12 +29,13 @@ bootstrap.py     组合根
 
 ## 当前任务的范围
 
-- 当前任务是**云部署**，执行规格见 `docs/云部署执行规格.md`（D0–D10）。
-- 只允许改部署契约：`.env.example`、`deploy/docker-compose.yml`、`deploy/entrypoint.sh`、
-  `.gitignore`、部署契约测试（见规格 D1）。
-- 不改 `domain/`、`application/`、持久化、数据源、业务路由。发现缺陷时另开任务卡，
-  先写能复现的测试，再改实现。
-- 移动端与 PWA（T1–T9）已完成并打了 `mobile-pwa` 标签；除部署验收暴露的问题外，不再改 `web/`。
+- **云部署（D0–D10）已完成并记录**；当前并行两条功能线：
+  1. **待做栏 / 课表导入 / 路线**：见 `docs/待做栏与路线规划.md`。
+  2. **偏好画像与推荐**：见 `docs/偏好与隐私说明.md`。
+- 两条线都允许改 `domain/`、`application/`、`infrastructure/`、`interfaces/`、`web/`
+  与测试；新增的 CLI 命令、HTTP 路由、配置键、数据库表可以加，但**不改既有对外
+  契约的语义**（四个 CLI 命令、`/api/items` `/api/calendar` `/api/digests`、
+  `groups.toml` 的 `id/name/tier`、五张业务表名）。
 - **不手工编辑 `web/dist/`**；它只由 `npm run build` 生成。
 - 一个任务一次提交；测试变红立即停下报告，不带红往下走。
 - 云上出现规格里的任一**停止条件**就停下报告：不静默回退 SQLite、不把未接通写成已部署。

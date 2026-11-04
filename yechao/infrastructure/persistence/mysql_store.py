@@ -663,6 +663,23 @@ class MySQLStore:
         rows, _ = self._item_query(extra=extra, args=args)
         return rows
 
+    def items_in_window(self, *, since: int, until: int) -> list[Any]:
+        """`start_ts` 或 `deadline_ts` 落在窗口内的可见条目。
+
+        ※ 与 SQLite 那条**逐字对齐**：两个条件取并集，任一时间命中就返回。
+        """
+        rows, _ = self._item_query(
+            extra=(
+                "AND ("
+                "(i.start_ts IS NOT NULL AND i.start_ts >= %s AND i.start_ts < %s)"
+                " OR "
+                "(i.deadline_ts IS NOT NULL AND i.deadline_ts >= %s AND i.deadline_ts < %s)"
+                ")"
+            ),
+            args=[since, until, since, until],
+        )
+        return rows
+
     def search(self, **filters: Any) -> tuple[list[Any], int]:
         """查条目。返回 `(本页, 总数)`。
 

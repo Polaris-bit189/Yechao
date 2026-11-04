@@ -92,6 +92,33 @@ def item_out(
     }
 
 
+def course_out(course: Any) -> dict[str, Any]:
+    """一节课的展示形状 —— 与前端 `Course` 逐个对齐。"""
+    return {
+        "label": course.label,
+        "start": course.start,
+        "end": course.end,
+        "place": course.place,
+    }
+
+
+def today_entry_out(
+    entry: Any,
+    *,
+    kinds: dict[str, Any],
+    aliases: dict[str, str],
+    group_names: dict[int, str],
+) -> dict[str, Any]:
+    """待做栏里的一条：完整条目 + 为什么它落在这天。"""
+    return {
+        "item": item_out(
+            entry.item, kinds=kinds, aliases=aliases, group_names=group_names
+        ),
+        "action_ts": entry.action_ts,
+        "action": entry.action,
+    }
+
+
 def source_out(row: dict[str, Any], *, group_names: dict[int, str]) -> dict[str, Any]:
     """一条来源消息。
 

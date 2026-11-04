@@ -1,0 +1,285 @@
+/* 今天要做 —— 日报右侧/手机顶部的待做栏。 */
+
+.todo {
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r3);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.todo__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+
+.todo__head h2 {
+  font-size: var(--fs-sub);
+  font-weight: 700;
+  letter-spacing: var(--track-tight);
+}
+
+.todo__day {
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+}
+
+.todo__group + .todo__group {
+  margin-top: var(--s3);
+}
+
+.todo__label {
+  margin-bottom: var(--s2);
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+  font-weight: 600;
+}
+
+.todo__row {
+  display: flex;
+  gap: var(--s3);
+  align-items: flex-start;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.todo__row:first-of-type {
+  border-top: none;
+}
+
+.todo__time {
+  flex-shrink: 0;
+  min-width: 3.6em;
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.todo__time--expired {
+  color: var(--danger);
+}
+
+.todo__time--urgent {
+  color: var(--warn);
+}
+
+.todo__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo__title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--fg);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.todo__dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-1px);
+}
+
+.todo__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+  overflow-wrap: anywhere;
+}
+
+.todo__meta svg {
+  flex-shrink: 0;
+}
+
+.todo__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: var(--s2);
+  color: var(--warn);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+}
+
+.todo__warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.todo__none,
+.todo__dim {
+  color: var(--fg-3);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+}
+
+.todo__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.todo__import,
+.todo__route,
+.todo__confirm,
+.todo__cancel,
+.todo__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+}
+
+.todo__import:hover,
+.todo__route:hover,
+.todo__confirm:hover,
+.todo__cancel:hover,
+.todo__retry:hover {
+  color: var(--fg);
+  border-color: var(--line-2);
+}
+
+.todo__confirm {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.todo__confirm:hover {
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--accent) 88%, var(--fg));
+  border-color: var(--accent);
+}
+
+.todo__import:disabled,
+.todo__route:disabled,
+.todo__confirm:disabled,
+.todo__cancel:disabled {
+  opacity: 0.55;
+}
+
+.todo__preview {
+  margin-top: var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  font-size: var(--fs-note);
+  line-height: 1.6;
+}
+
+.todo__msg {
+  margin-top: var(--s2);
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 窄屏：待做栏在正文前，按钮铺满一列更好点。 */
+@media (max-width: 900px) {
+  .todo {
+    margin-bottom: var(--s3);
+  }
+
+  .todo__acts {
+    flex-direction: column;
+  }
+
+  .todo__import,
+  .todo__route,
+  .todo__confirm,
+  .todo__cancel,
+  .todo__retry {
+    width: 100%;
+  }
+}
+
+/* ── 路线 ───────────────────────────────────────────────────── */
+
+.todo__queries {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.todo__routebox {
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line-2);
+}
+
+.todo__timeline {
+  margin: 4px 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.todo__stop {
+  display: flex;
+  gap: var(--s3);
+  align-items: flex-start;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.todo__stop:first-child {
+  border-top: none;
+}
+
+.todo__stoptime {
+  flex-shrink: 0;
+  min-width: 3.4em;
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.todo__stopbody {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo__unplaced {
+  margin-top: var(--s2);
+}
+
+.todo__unplaced-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

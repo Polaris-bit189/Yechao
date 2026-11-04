@@ -199,11 +199,16 @@ def find_conflicts(
 
 @dataclass(frozen=True)
 class Course:
-    """一节课。它**不是条目** —— 它来自课表，不在主库里。"""
+    """一节课。它**不是条目** —— 它来自课表，不在主库里。
+
+    ※ `place` 是**可选**的：课表文件不一定写教室。它只供路线规划用，
+    不参与 `course_conflicts` 的撞车判据 —— 撞车只看时间。
+    """
 
     label: str
     start: int
     end: int
+    place: str | None = None
 
 
 def course_conflicts(

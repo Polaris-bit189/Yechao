@@ -9,6 +9,7 @@ import { KindsPage } from './pages/KindsPage'
 import { MonthPage } from './pages/MonthPage'
 import { BoundaryPage } from './pages/BoundaryPage'
 import { SetupPage } from './pages/SetupPage'
+import { RecommendPage } from './pages/RecommendPage'
 import { EGG, MENU, paint, persist, stored, watchEgg, type ThemeId } from './lib/theme'
 import { PWA_UPDATE_EVENT, isPwaUpdateEvent } from './pwa/register'
 import { OfflineBanner } from './ui/OfflineBanner'
@@ -19,6 +20,7 @@ import {
   IcKinds,
   IcMonth,
   IcPalette,
+  IcRecommend,
   IcSetup,
   IcStream,
   IcUndo,
@@ -32,10 +34,11 @@ import './ui/misc.css'
 // 旧窄屏规则，靠的就是引入顺序。见 mobile.css 顶部的说明。
 import './styles/mobile.css'
 
-type Page = 'day' | 'stream' | 'kinds' | 'month' | 'boundary' | 'setup'
+type Page = 'day' | 'recommend' | 'stream' | 'kinds' | 'month' | 'boundary' | 'setup'
 
 const PAGES = [
   { id: 'day' as Page, label: '日报', Icon: IcDigest },
+  { id: 'recommend' as Page, label: '推荐', Icon: IcRecommend },
   { id: 'stream' as Page, label: '信息流', Icon: IcStream },
   { id: 'kinds' as Page, label: '类目', Icon: IcKinds },
   { id: 'month' as Page, label: '日历', Icon: IcMonth },
@@ -70,7 +73,10 @@ function badgeOf(page: Page, theme: ThemeId): string {
  * 形态差异（侧栏 / 顶栏）全部交给 CSS 断点，结构不变。
  */
 export function App() {
-  const [page, setPage] = useState<Page>('day')
+  const [page, setPage] = useState<Page>(() => {
+    const fromHash = window.location.hash.replace('#', '')
+    return PAGES.some((p) => p.id === fromHash) ? (fromHash as Page) : 'day'
+  })
   const [theme, setTheme] = useState<ThemeId>(stored)
   const [tick, setTick] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -87,6 +93,15 @@ export function App() {
   const navRef = useRef<HTMLUListElement>(null)
 
   const refresh = useCallback(() => setTick((n) => n + 1), [])
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = window.location.hash.replace('#', '')
+      if (PAGES.some((p) => p.id === next)) setPage(next as Page)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
 
   useEffect(() => {
     // ※ 传 true：走到这里一定是**用户切了主题**（首帧那次上色在 main.tsx 里，
@@ -246,6 +261,9 @@ export function App() {
 
           <div className="main__col">
             {page === 'day' && <DayPage key={`d${tick}`} />}
+            {page === 'recommend' && (
+              <RecommendPage key={`r${tick}`} onChanged={refresh} />
+            )}
             {page === 'stream' && <StreamPage key={`s${tick}`} onChanged={refresh} />}
             {page === 'kinds' && <KindsPage key={`k${tick}`} />}
             {page === 'month' && <MonthPage key={`m${tick}`} />}

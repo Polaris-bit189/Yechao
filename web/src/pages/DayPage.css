@@ -4,6 +4,44 @@
   animation: pageIn var(--t-mid) var(--ease);
 }
 
+/* 日报正文 + 待做栏。桌面右栏，≤900px 单列（内容区在 768–900 只有约 496px，
+   1fr + 360px 放不下）。 */
+.daywrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  gap: var(--s4) var(--s5);
+  align-items: start;
+}
+
+.daywrap__main {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.daywrap > .todo {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: var(--s4);
+}
+
+@media (max-width: 900px) {
+  .daywrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .daywrap__main,
+  .daywrap > .todo {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .daywrap > .todo {
+    position: static;
+  }
+}
+
 @keyframes pageIn {
   from {
     opacity: 0;

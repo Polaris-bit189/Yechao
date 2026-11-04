@@ -21,7 +21,10 @@ venv/
 # 把用户的那份提交进来，下一个人 clone 下来就带着**别人的**群与端点 ——
 # 而那看起来像「默认配置」，排查方向完全错。
 data/
-config/
+# ※ **只忽略仓库根目录的 `config/`**（用户自己改的那一份）。
+# 写成不带斜杠的 `config/` 会把 `yechao/infrastructure/config/` 这个
+# **代码包**也一并忽略 —— 新加的解析器文件会在 `git status` 里静默消失。
+/config/
 .tmp_demo/
 *.db
 *.db-journal

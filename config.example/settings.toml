@@ -100,3 +100,41 @@
 #
 # ※ 这里**不写**同名的键：两处都写就会出现「我在配置文件里改了但它没生效」，
 # 而两边看起来都配好了。
+
+# ## 地图：路线规划（可选，会出网）
+#
+# 默认 OSM（Nominatim 地理编码 + OSRM 行程矩阵），不需要密钥。
+# 只有用户点「规划路线」并确认后，才把**脱敏后的地点文字**和**坐标**
+# 发给它；标题、详情、人物、群名、原因不出网。地图请求同样写审计，
+# 只记次数/字数/指纹，不记地点原文或坐标。
+#
+# [map]
+# enabled = true
+# provider = "osm"
+# geocode_url = "https://nominatim.openstreetmap.org/search"
+# matrix_url = "https://routing.openstreetmap.de/routed-foot"
+# profile = "foot"
+# timeout_seconds = 8
+# min_interval_seconds = 1.0
+# user_agent = "yechao/0.1 (local daily digest)"
+# geocode_ttl_seconds = 2592000
+# matrix_ttl_seconds = 604800
+# max_places = 20
+#
+# ※ 需要密钥的提供方（将来接高德等）：密钥只走环境变量，
+#   不写进这里 —— 这份配置会被导出、会被提交。
+# ## 偏好分析模型（可选，默认不配置 ⇒ 零出网）
+#
+# ※ **端点配置**与**是否允许出网**是两件事，刻意分开：
+#   · 这里只回答「模型在哪」；
+#   · `config/preference.toml` 的 `model_analysis` 回答「是否允许发送」。
+#   配了端点不等于同意出网：读者首次允许云端端点还要二次确认。
+#
+# 密钥只从 `YECHAO_PREFERENCE_API_KEY` 读（其次 `YECHAO_CLOUD_API_KEY`、
+# `YECHAO_API_KEY`）。发送字段限于已脱敏的标题 / 详情 / 类目 / 时间 /
+# 地点类别。不配置这一段时，偏好分析只用规则画像。
+#
+# [preference_model]
+# base_url = "http://127.0.0.1:11434/v1/chat/completions"
+# model = "bonsai-2:27b"
+# enable_thinking = false

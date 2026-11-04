@@ -243,6 +243,54 @@ class CloudConfig(LlmConfig):
 
 
 @dataclass(frozen=True)
+class MapConfig:
+    """外部地图服务配置。
+
+    ※ **密钥不在这里** —— 与 `[llm]` / `[cloud]` 同一条判据。未来的高德等
+    提供方需要的 key 只走环境变量。OSM 默认不需要 key。
+
+    ※ `enabled = false` 时路线功能不可用（501），不是静默退回直线距离。
+    """
+
+    enabled: bool = True
+    provider: str = "osm"
+    geocode_url: str = "https://nominatim.openstreetmap.org/search"
+    matrix_url: str = "https://routing.openstreetmap.de/routed-foot"
+    profile: str = "foot"
+    timeout_seconds: float = 8.0
+    #: 两次外部请求之间的最小间隔（秒）。Nominatim 使用政策要求 ≤1 次/秒。
+    min_interval_seconds: float = 1.0
+    user_agent: str = "yechao/0.1 (local daily digest)"
+    geocode_ttl_seconds: int = 30 * 86400
+    matrix_ttl_seconds: int = 7 * 86400
+    max_places: int = 20
+
+    def __post_init__(self) -> None:
+        from yechao.domain.errors import ConfigError
+
+        if not str(self.provider).strip():
+            raise ConfigError("[map] provider 不能为空", field="provider")
+        if not str(self.profile).strip():
+            raise ConfigError("[map] profile 不能为空", field="profile")
+        for key, value in (
+            ("geocode_url", self.geocode_url),
+            ("matrix_url", self.matrix_url),
+        ):
+            if not str(value).startswith(("http://", "https://")):
+                raise ConfigError(f"[map] {key} 必须是 http(s) 地址", field=key)
+        if self.timeout_seconds <= 0:
+            raise ConfigError("[map] timeout_seconds 必须大于 0", field="timeout_seconds")
+        if self.min_interval_seconds < 0:
+            raise ConfigError(
+                "[map] min_interval_seconds 不能为负", field="min_interval_seconds"
+            )
+        if self.geocode_ttl_seconds < 0 or self.matrix_ttl_seconds < 0:
+            raise ConfigError("[map] TTL 不能为负")
+        if self.max_places <= 0:
+            raise ConfigError("[map] max_places 必须大于 0", field="max_places")
+
+
+@dataclass(frozen=True)
 class CategorySet:
     """类目表 + 别名表。
 

@@ -184,6 +184,39 @@ MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore
 可安装、可离线读，离线数据会明确标注「缓存于 HH:MM」，写操作失败可见。
 构建、缓存策略、离线范围与验收命令见 [docs/移动端与PWA.md](docs/移动端与PWA.md)。
 
+## 个性化推荐
+
+推荐组件读取已有的脱敏条目与读者行为，给出可解释的排序与日报「今日先看」
+（最多 3 条）。它**不取数、不改条目、不写日报正文**。
+
+- 新增路由：`GET /api/recommendations`、`/api/preference/signals*`、
+  `/api/preference/profile|settings|control|consent|rebuild|reset|export|import|privacy|metrics`。
+- 设置：`config/preference.toml`（用户可读可改；文件不存在时显示「当前使用内置默认设置」）。
+- 画像与信号：主库新增 `preference_*` 表；旧库升级是幂等新增，没有信号即冷启动。
+- **默认零出网**：`model_analysis=false`；只有显式允许且配置了
+  `config/settings.toml` 的 `[preference_model]` 才会调用模型，且只发
+  已脱敏的标题 / 详情 / 类目 / 时间 / 地点类别。
+- 在线验收：`python -m pytest tests/domain/test_preference*.py tests/interfaces/test_preference_api.py tests/contracts/test_layering.py -q`。
+- 性能目标（P95 300ms、全量重建 60s）是验收目标，**不是本机实测值**；
+  真实 MySQL、真实模型端点与真机宽度仍需在沙箱外复验。
+
+## 待做栏、课表与路线
+
+日报首屏右栏（手机上是顶部）的「今天要做」列出当天 `todo` / `attend` 条目，
+并可导入课表。它只读展示，不手工新建待办。
+
+- **课表导入**：`python -m yechao courses import 课表.ics`（也支持 `.csv` / `.xlsx`），
+  或网页上点「导入课表」。导入是**整份替换**，先解析全部成功再写
+  `config/courses.toml`；`.ics` 的每周重复在导入时展开。
+- **路线**：点「规划路线」先出**预览**（零出网），列出将要发送的脱敏地点；
+  点「确认并规划」后才请求地图。默认 OSM（Nominatim 地理编码 + OSRM 行程矩阵），
+  配置见 `config/settings.toml` 的 `[map]`。
+- **出网边界**：只发**脱敏后的地点文字**与**坐标**；标题、详情、人物、群名、
+  原因不出网，时间与紧急度只在本机参与排序。地图失败回 424 并显示原因，
+  **不退回直线距离编一条路线**。
+- 验收：`python -m pytest tests -q`、`cd web && npm test && npm run build`、
+  `node tools/verify.mjs`。
+
 ## 架构
 
 四层，依赖方向只有一个：**外 → 内**。
@@ -335,6 +368,7 @@ python -m yechao metrics
 - **隐私边界证明的是「出网文本不含已知名单里的姓名」**，不是「不含任何姓名」。姓名脱敏是对配置中已知昵称（及其剥出的人名本体）做精确子串替换；模型若自己补出一个不在名单上的名字，这条替换拦不住。这是已知边界，不应当被简化成「无隐私风险」。同理，隐私页的 `clean` 只表示审计记录里没有命中，不等于「没有隐私风险」。
 - **模型挂了，日报不会空。** 模型调用失败、输出解析不出、回连不上的行被丢弃时，每条条目都有机械行兜底（`标题 · 地点 · 群名`）。CLI 会明确打印「模型这次没跑成」和「上面那条是用机械行兜底的」，日报统计里也会写「以下为机械整理」——「今天没有日报」与「今天模型没跑成」是两句不同的话。
 - **`demo` 重跑什么都不覆盖。** 已存在的 `groups.toml` / `categories.toml` 保留不动；库里的消息按 `msg_id` 幂等写入，已有条目、软删状态与人工编辑一条都不动。想要干净重来，用 `python -m yechao demo --fresh`（这是**唯一**会删库的路径，且只删这个库）。
+- **路线规划是显式的外网例外。** 只有你点「确认并规划」之后，OpenStreetMap 才会收到脱敏后的地点文字与坐标；坐标本身也是位置信息。没确认就不会出网，地图请求同样记审计。
 
 ## 许可证
 

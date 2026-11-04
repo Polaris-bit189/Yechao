@@ -153,8 +153,18 @@ class ItemRepository(Protocol):
 
     def window_items(self, *, since: int, until: int) -> list[Any]: ...
 
-    def items_with_deadline(self, *, since: int | None = None, until: int | None = None) -> list[Any]:
+    def items_with_deadline(
+        self, *, since: int | None = None, until: int | None = None
+    ) -> list[Any]:
         """带截止日的条目。日历用。**不分页**。"""
+        ...
+
+    def items_in_window(self, *, since: int, until: int) -> list[Any]:
+        """`start_ts` **或** `deadline_ts` 落在 `[since, until)` 的可见条目。
+
+        ※ 与 `items_with_deadline` 的区别：那个只看截止日，会把「只有开始
+        时刻、没有截止日」的到场条目漏掉 —— 待做栏和路线规划不能用它。
+        """
         ...
 
     def search(self, **filters: Any) -> tuple[list[Any], int]:
@@ -588,6 +598,60 @@ class EgressAudit(Protocol):
     def read_all(self) -> list[Any]: ...
 
 
+# ── 课表解析 ────────────────────────────────────────────────────────
+
+
+@runtime_checkable
+class CourseParser(Protocol):
+    """把文件正文解析成 `Course` 列表。
+
+    ※ 返回类型是 `Any`：用例层只读 `format/courses/warnings` 三个键，
+    不 import 适配层的数据类。
+    """
+
+    def parse(
+        self,
+        *,
+        fmt: str = "auto",
+        content: str = "",
+        content_base64: str = "",
+        filename: str = "",
+        tz_offset: int = 8 * 3600,
+    ) -> Any: ...
+
+
+# ── 地图 ────────────────────────────────────────────────────────────
+
+
+@runtime_checkable
+class MapProvider(Protocol):
+    """地理编码 + 行程矩阵。
+
+    ※ 它只接受**地点文本**与**坐标**；标题、详情、人物、群名、原因不在
+    这个端口的形状里。适配器没有能力发送它们 —— 这比「记得别发」可靠。
+    """
+
+    name: str
+    crs: str
+
+    def geocode(self, query: str, *, write_cache: bool = True) -> Any:
+        """→ `{"lat", "lon", "cached"}` 或 `None`（没有命中）。"""
+        ...
+
+    def travel_matrix(
+        self,
+        points: list[tuple[float, float]],
+        mode: str = "",
+        *,
+        write_cache: bool = True,
+    ) -> Any:
+        """→ `{"durations", "distances", "cached"}`。
+
+        矩阵是 `n×n`；`None` 表示这一对点之间没有路线。
+        """
+        ...
+
+
 # ── 配置 ────────────────────────────────────────────────────────────
 
 
@@ -614,6 +678,122 @@ class ConfigStore(Protocol):
 
     def set_llm(self, settings: Any) -> None: ...
 
+    def courses(self) -> list[Any]: ...
+
+    def set_courses(self, courses: list[Any]) -> None: ...
+
+    def preference(self) -> Any: ...
+
+    def set_preference(self, settings: Any) -> None: ...
+
+    def preference_model(self) -> Any: ...
+
     def nicknames(self) -> list[str]:
         """已知的成员昵称 —— 姓名脱敏的**名单来源**。"""
         ...
+
+
+# ── 个性化偏好 ──────────────────────────────────────────────────────
+
+
+@runtime_checkable
+class PreferenceRepository(Protocol):
+    """偏好信号、画像、状态、覆盖、留痕与指标的读写。"""
+
+    def signal_by_client_event_id(self, client_event_id: str) -> Any | None: ...
+
+    def recent_signal(
+        self, item_id: int, signal_type: str, *, since: int
+    ) -> Any | None: ...
+
+    def signal_by_id(self, signal_id: str) -> Any | None: ...
+
+    def signals_for_item(self, item_id: int) -> list[Any]: ...
+
+    def dimension_state(self) -> list[Any]: ...
+
+    def active_profile(self) -> Any | None: ...
+
+    def profile_dimensions(self, version: int) -> list[Any]: ...
+
+    def next_profile_version(self) -> int: ...
+
+    def record_signal(
+        self,
+        signal: Any,
+        dimensions: list[Any],
+        states: list[Any],
+        profile: Any | None,
+        profile_dimensions: list[Any],
+        item_state: Any,
+    ) -> Any: ...
+
+    def revoke_signal(
+        self,
+        signal_id: str,
+        *,
+        now: int,
+        states: list[Any],
+        profile: Any,
+        profile_dimensions: list[Any],
+        item_state: Any,
+    ) -> bool: ...
+
+    def item_states(self, item_ids: list[int]) -> dict[int, Any]: ...
+
+    def overrides(self) -> list[Any]: ...
+
+    def set_override(self, override: Any) -> None: ...
+
+    def revoke_override(self, override_id: int, *, now: int) -> bool: ...
+
+    def append_action(
+        self, action: str, *, at: int, result: str, detail_code: str = ""
+    ) -> None: ...
+
+    def actions(self, *, limit: int = 20) -> list[Any]: ...
+
+    def record_recommendation(
+        self, run: Any, items: list[Any], impressions: list[Any]
+    ) -> None: ...
+
+    def last_manual_refresh_at(self) -> int | None: ...
+
+    def last_recommendation_run(self) -> Any | None: ...
+
+    def recently_recommended_item_ids(self, *, since: int) -> set[int]: ...
+
+    def signal_dimension_totals(self) -> list[Any]: ...
+
+    def replace_profile(self, profile: Any, dimensions: list[Any]) -> int: ...
+
+    def clear_all(self) -> dict[str, int]: ...
+
+    def replace_digest_slot(self, digest_id: int, slots: list[Any]) -> None: ...
+
+    def digest_slot(self, digest_id: int) -> list[Any]: ...
+
+    def metrics_snapshot(self, *, since: int) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class PreferenceCatalogRepository(Protocol):
+    """推荐候选条目与计数。"""
+
+    def candidates(self, *, since: int, until: int, limit: int) -> list[Any]: ...
+
+    def candidate_count(self, *, since: int, until: int) -> int: ...
+
+
+@runtime_checkable
+class PreferenceLock(Protocol):
+    """画像分析的原子互斥锁。"""
+
+    def acquire(self, name: str, owner: str, *, now: int, ttl: int) -> bool: ...
+
+    def release(self, name: str, owner: str) -> None: ...
+
+
+@runtime_checkable
+class PrivacyProtocolStore(Protocol):
+    def detail(self) -> dict[str, Any]: ...
