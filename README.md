@@ -219,6 +219,7 @@ MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore
   **不退回直线距离编一条路线**。
 - 验收：`python -m pytest tests -q`、`cd web && npm test && npm run build`、
   `node tools/verify.mjs`。
+- 模块/表结构/API/算法细节：见 [docs/待做栏与路线-技术设计.md](docs/待做栏与路线-技术设计.md)。
 
 ## 架构
 
