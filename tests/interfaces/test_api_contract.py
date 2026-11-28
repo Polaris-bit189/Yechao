@@ -419,6 +419,67 @@ def test_enable_thinking_三态(client) -> None:
         assert again["base_url"] == "http://x/v1"
 
 
+def test_配置里改_max_tokens_会生效_且抽取真的用它() -> None:
+    """`[llm] max_tokens` 必须从「配置文件」一路走到「请求体」。
+
+    ## 为什么这条值得一个测试
+
+    实测过的失败（2026-11-20）：本机 Ollama 的 `num_ctx` 是 4096，而代码里
+    写死 `max_tokens=32768`。请求超出上下文，模型在边界被截断，
+    `finish_reason=length`，**每一个批次都失败** —— 而账里记的只是
+    `ModelTruncated`，看不出「你该配小一点」。
+
+    修法不是把常量改小（大上下文端点吃亏），而是让它**可配**。
+    这条测试钉住：写在配置里的值被读到；消费侧读的是配置不是常量。
+    """
+    from pathlib import Path
+
+    from yechao.domain.config_models import LlmConfig
+
+    # ① 默认值就是那个常量 —— 「不配」的行为与改动前逐字相同
+    assert LlmConfig().max_tokens == 32768
+
+    here = Path(__file__).resolve().parents[2]
+
+    # ② 读侧：两段设置都要从配置里读
+    store_src = (here / "yechao" / "infrastructure" / "config" / "toml_store.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'max_tokens=self._read_max_tokens(raw, section="llm")' in store_src, (
+        "llm() 没有从配置里读 max_tokens"
+    )
+    assert 'max_tokens=self._read_max_tokens(raw, section="cloud")' in store_src, (
+        "cloud() 没有从配置里读 max_tokens"
+    )
+
+    # ③ 消费侧：bootstrap 的 EXTRACT_MAX_TOKENS 读的是配置，不是常量
+    boot_src = (here / "yechao" / "bootstrap.py").read_text(encoding="utf-8")
+    assert 'getattr(llm, "max_tokens"' in boot_src, (
+        "EXTRACT_MAX_TOKENS 仍然写死在常量上 —— 配置不会生效"
+    )
+
+
+def test_max_tokens_写错要报错而不是静默回落(tmp_path) -> None:
+    """负数 / 非整数 / 0 ⇒ `ConfigError`。
+
+    静默回落的症状：用户以为自己配了 4096，实际跑的是 32768，
+    然后整批整批地撞截断，而配置页看起来完全正常。
+    """
+    import pytest
+
+    from yechao.domain.errors import ConfigError
+    from yechao.infrastructure.config.toml_store import TomlConfigStore
+
+    for bad in (
+        '[llm]' + chr(10) + 'max_tokens = -1' + chr(10),
+        '[llm]' + chr(10) + 'max_tokens = "abc"' + chr(10),
+        '[llm]' + chr(10) + 'max_tokens = 0' + chr(10),
+    ):
+        (tmp_path / "settings.toml").write_text(bad, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            TomlConfigStore(tmp_path).llm()
+
+
 # ── 隐私 ────────────────────────────────────────────────────────────
 
 

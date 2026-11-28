@@ -466,13 +466,24 @@ class TomlConfigStore:
             base_url=str(raw.get("base_url") or ""),
             model=str(raw.get("model") or ""),
             enable_thinking=None if et is None else bool(et),
+            max_tokens=self._read_max_tokens(raw, section="llm"),
         )
 
     def set_llm(self, settings: Any) -> None:
+        from yechao.domain.config_models import LlmConfig
+
         data = self.settings()
+        # ※ `getattr` 而不是直接取：接口层可能构造一个**没有**这个字段的
+        #   旧形状对象（`LlmConfig` 之外的类型）。那种时候按默认值写，
+        #   而不是 500 —— 配置页少一个输入框不该让整页崩掉。
+        mt = getattr(settings, "max_tokens", LlmConfig.max_tokens)
         data["llm"] = {
             "base_url": settings.base_url,
             "model": settings.model,
+            # ※ 只有**偏离默认值**时才写它 —— 与 enable_thinking 的取舍不同：
+            #   那个键「不写」有语义（= 不发字段），这个键「不写」只是用默认，
+            #   所以默认值不落盘，配置页看起来才干净。
+            **({"max_tokens": mt} if mt != LlmConfig.max_tokens else {}),
         }
         # ※ **`None` 时把键删掉**，而不是写一个 `null`（TOML 也没有 null）。
         # 「不发这个字段」在配置文件里的表示就是**没有这个键**。
@@ -497,6 +508,7 @@ class TomlConfigStore:
             base_url=str(raw.get("base_url") or ""),
             model=str(raw.get("model") or ""),
             enable_thinking=None if et is None else bool(et),
+            max_tokens=self._read_max_tokens(raw, section="cloud"),
         )
 
     def set_cloud(self, settings: Any) -> None:
@@ -505,9 +517,39 @@ class TomlConfigStore:
             "base_url": settings.base_url,
             "model": settings.model,
         }
+        # 与 `set_llm` 同一条取舍：只有偏离默认值才落盘；缺字段按默认。
+        from yechao.domain.config_models import CloudConfig
+
+        mt = getattr(settings, "max_tokens", CloudConfig.max_tokens)
+        if mt != CloudConfig.max_tokens:
+            data["cloud"]["max_tokens"] = mt
         if settings.enable_thinking is not None:
             data["cloud"]["enable_thinking"] = settings.enable_thinking
         self.set_settings(data)
+
+    def _read_max_tokens(self, raw: dict, *, section: str) -> int:
+        """读 `max_tokens`：缺省用默认，**写错就报**。
+
+        ※ 抽成一个函数是因为 `[llm]` 与 `[cloud]` 各读一遍 —— 两份校验
+        逻辑迟早漂移，而这一处的漂移症状是「本地配了、云端没生效」，
+        排查时会先怀疑端点。
+        """
+        from yechao.domain.config_models import LlmConfig
+
+        mt_raw = raw.get("max_tokens", None)
+        if mt_raw is None:
+            return LlmConfig.max_tokens
+        try:
+            mt = int(mt_raw)
+        except (TypeError, ValueError) as e:
+            raise ConfigError(
+                f"{self.settings_path} 的 `[{section}] max_tokens` 不是整数：{mt_raw!r}"
+            ) from e
+        if mt <= 0:
+            raise ConfigError(
+                f"{self.settings_path} 的 `[{section}] max_tokens` 必须为正：{mt}"
+            )
+        return mt
 
     # ── 地图 ────────────────────────────────────────────────────
 

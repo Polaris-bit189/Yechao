@@ -809,7 +809,17 @@ class _PromptAdapter:
 
     @property
     def EXTRACT_MAX_TOKENS(self) -> int:
-        return self._mod.EXTRACT_MAX_TOKENS
+        """单次请求的生成上限。**配置优先，常量兜底**。
+
+        ※ 为什么不是直接返回常量：`max_tokens` 与端点的上下文窗口共用一块
+        预算。Ollama 默认 4096 上下文时，请求 32768 会在边界被截断，
+        `finish_reason=length`，整批失败（实测）。而 32k 上下文在 CPU 上
+        每批要十几分钟 —— 「调大上下文」不是通用解。
+        ⇒ 让用端点的人按自己能力配 `[llm] max_tokens`；不配就是常量默认值，
+        行为与改动前逐字相同。
+        """
+        llm = self._config.llm()
+        return getattr(llm, "max_tokens", self._mod.EXTRACT_MAX_TOKENS)
 
     def build_extract_user(self, messages: list[Any], scrubbed: list[str]) -> str:
         return self._mod.build_extract_user(messages, scrubbed)

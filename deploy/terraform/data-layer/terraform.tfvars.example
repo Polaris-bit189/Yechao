@@ -1,0 +1,20 @@
+# 复制成 terraform.tfvars 后填入你自己的网络 ID。
+#
+# ※ 这个文件**不含密码**：rds_password / dcs_password 只从环境变量
+#   TF_VAR_rds_password / TF_VAR_dcs_password 读。
+#
+# ※ 三个网络 ID 是**占位符**：数据层复用已有 VPC / 子网 / 数据安全组，
+#   这些资源不由本模块创建（见 README「依赖的外部事实」）。
+#   用你自己的：控制台复制，或用华为云 API 查。
+
+region            = "cn-north-4"
+availability_zone = "cn-north-4a"
+
+existing_vpc_id             = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+existing_subnet_id          = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+existing_security_group_id  = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+
+rds_flavor      = "rds.mysql.n1.large.2"
+rds_volume_size = 40
+dcs_flavor      = "redis.single.xu1.large.1"
+dcs_capacity    = 1

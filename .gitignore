@@ -51,6 +51,13 @@ data/
 *.tfstate*
 *.pem
 
+# Terraform：provider 二进制约 107 MB，不该进仓库。
+# 真实 tfvars 可能带密码，只放行 example 模板。
+.terraform/
+*.tfplan
+deploy/terraform/data-layer/terraform.tfvars
+!deploy/terraform/data-layer/terraform.tfvars.example
+
 # 编辑器
 .vscode/
 .idea/
@@ -70,3 +77,10 @@ docs/shots/
 
 # 构建缓存
 web/tsconfig.tsbuildinfo
+node_modules/
+
+# 工具自己的工作目录（CodeArts / opencode 生成），不是项目代码
+.opencode/
+
+# 真实数据评测的隔离工作目录：含真实群消息，绝不入库
+.realdata/

@@ -198,6 +198,17 @@ class LlmConfig:
     model: str = ""
     #: ※ **三态**。`None` = 不发这个字段。
     enable_thinking: bool | None = None
+    #: 单次请求允许生成多少 token。**默认 32768**，等于说「不设限，交给端点」。
+    #:
+    #: ※ 为什么要它可配：`max_tokens` 不只是一个「生成上限」，它与端点的
+    #: **上下文窗口**是同一块预算 —— Ollama 默认 `num_ctx=4096`，而请求里
+    #: 报 `max_tokens=32768` 时，模型会在上下文边界被截断，
+    #: `finish_reason=length`，整批解析失败（实测：真实群消息一批 21 条，
+    #: 8192 上下文下仍截断；降到 4096 才正常）。
+    #: 这不是「调大就好」—— 32k 上下文在 CPU 上每批要跑十几分钟。
+    #: 正确做法是**让人按自己的端点能力配**：小上下文端点配 2048–4096，
+    #: 大上下文云端端点可以留默认。
+    max_tokens: int = 32768
 
     @property
     def configured(self) -> bool:
@@ -217,6 +228,7 @@ class LlmConfig:
             base_url=self.base_url.strip(),
             model=self.model.strip(),
             enable_thinking=self.enable_thinking,
+            max_tokens=self.max_tokens,
         )
 
 
