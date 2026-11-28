@@ -96,6 +96,8 @@ USAGE = """\
   --msg MSG_ID      ledger 专用：只看这一条消息的账（为什么没进条目）
   --limit N         refine 专用：最多跑几批（默认 200）；ledger 专用：列几次（默认 10）
   --since-days N    refine 专用：只看最近 N 天（默认全看）
+  --date YYYY-MM-DD digest 专用：生成这一天的日报（默认取库里最新条目那天）
+  --days N          digest 专用：从基准日起往前回溯 N 天（默认 3）
   --rejudge         refine 专用：**不跳过**账里已经判完的消息，重新判一遍。
                     改了预筛规则（群 tier、动作词）之后用它 —— 否则旧消息不会被重判
 """
@@ -170,6 +172,11 @@ class Args:
         #: 容器里必须显式给 0.0.0.0 —— 见 `_cmd_serve` 那段注释。
         self.host: str | None = None
         self.limit: int | None = None
+        #: `digest --date YYYY-MM-DD`：指定生成哪一天的日报。
+        #: 不给就用**库里最新条目那一天**（旧实现硬编码合成语料最后一天）。
+        self.date: str | None = None
+        #: `digest --days N`：从基准日往前回溯几天（默认 3）。
+        self.digest_days: int | None = None
         self.dry_run: bool = False
         self.fresh: bool = False
         #: `refine --rejudge`：**不跳过**账里已经判完的消息。
@@ -238,6 +245,7 @@ class Args:
             if a in (
                 "--data-dir", "--config-dir", "--db", "--port", "--limit",
                 "--run", "--msg", "--host", "--since-days",
+                "--date", "--days",
             ):
                 if i + 1 >= len(args):
                     self.unknown.append(a)
@@ -284,6 +292,19 @@ class Args:
                         self.unknown.append(a)
                         break
                     self.since_days = v
+                elif a == "--days":
+                    # 与 `--since-days` 同一条纪律：先校验再赋值。
+                    try:
+                        v = int(val)
+                    except ValueError:
+                        self.unknown.append(a)
+                        break
+                    if v <= 0:
+                        self.unknown.append(a)
+                        break
+                    self.digest_days = v
+                elif a == "--date":
+                    self.date = val
                 i += 2
                 continue
             if not a.startswith("-"):
@@ -826,8 +847,44 @@ def _ledger_label(kind: str) -> str:
     }.get(kind, kind)
 
 
+def _latest_item_day(app: Any) -> str | None:
+    """库里**最新一条条目**落在哪一天。空库返回 `None`。
+
+    ## 为什么是「库里的最新条目」而不是「今天」
+
+    这个产品的日报是「有哪些事要办」。用户导入真实通知后，最新条目可能
+    是上周五截止的报名 —— **今天没有条目是正常的**。用「今天」会得到
+    一份空日报，而那看起来像功能坏了。
+
+    用「库里的最新」既不给空日报，也不会像原来那样**硬编码合成语料的
+    日期**（原实现永远取 `CORPUS` 最后一天，导入真实数据后完全错位）。
+    """
+    items = app.store.all_items()
+    if not items:
+        return None
+    # 条目的「行动日」是 `event_ts`（没有就用建条目的时间）
+    days = [app.clock.day_of(i.event_ts or i.created_at) for i in items]
+    return max(days)
+
+
 def _cmd_digest(args: Args) -> int:
-    """生成日报。"""
+    """生成日报。
+
+    ## 日期怎么定（这是修过的，旧行为有缺陷）
+
+    旧实现**硬编码合成语料的最后一天**，理由是「demo 隔天跑也能看到日报」。
+    但它对真实数据是错的：用户导入自己的通知后跑 `digest`，生成的是一份
+    日期完全不对的日报，而界面上看起来一切正常。
+
+    现在的判据：
+      · `--date YYYY-MM-DD` ⇒ 就用这一天
+      · 不给 ⇒ **库里最新条目那一天**（空库 ⇒ 回落到今天）
+      · `--days N` ⇒ 从那天往前回溯 N 天（默认 3）
+
+    每次都会把「实际处理的日期」打印出来 —— 日期错了要一眼看得见。
+    """
+    from datetime import date as _date
+
     from yechao.application import digest as digest_uc
     from yechao.bootstrap import make_app_or_explain
 
@@ -835,17 +892,34 @@ def _cmd_digest(args: Args) -> int:
     app = make_app_or_explain(settings=st)
 
     _say("夜抄 · 生成日报")
-    # ※ 默认生成**语料最后一天**的日报，不是「今天」。
-    # 理由：合成语料的时间是固定的（2026-10-18 起），而「今天」会随运行时刻
-    # 漂移 —— 那样跑 demo 的人在第二天就看不到日报了，
-    # 而症状是「日报页是空的」，看起来像功能坏了。
-    from yechao.domain.synth import CORPUS
 
-    day = app.clock.day_of(max(c.msg.ts for c in CORPUS))
+    # ── 定日期 ──
+    if args.date:
+        raw = args.date.strip()
+        try:
+            _date.fromisoformat(raw)
+        except ValueError:
+            _fail(f"--date 不是 YYYY-MM-DD：{raw!r}")
+            app.close()
+            return 2
+        anchor, anchor_why = raw, "由 --date 指定"
+    else:
+        latest = _latest_item_day(app)
+        if latest is None:
+            anchor = app.clock.day_of(app.clock.now())
+            anchor_why = "库里没有条目，用今天"
+        else:
+            anchor, anchor_why = latest, "库里最新条目那一天"
+
+    days = max(1, int(args.digest_days or 3))
+    _say(f"  基准 {anchor}（{anchor_why}）")
+    _say(f"  范围 这一天起往前 {days} 天")
+    _say()
+
     count = 0
-    for offset in range(0, 3):
+    for offset in range(days):
         d = app.clock.day_of(
-            max(c.msg.ts for c in CORPUS) - offset * 86400
+            app.clock.range_of_day(anchor)[0] - offset * 86400
         )
         # ※ 云端摘要存在审计归档旁边（`data/cloud-lines.json`）。
         # 不放进主库的理由：它是**中间产物**，重跑一次 cloud 就会换掉；
@@ -876,7 +950,7 @@ def _cmd_digest(args: Args) -> int:
         _warn("没有生成任何日报 —— 先跑 `python -m yechao refine`")
         app.close()
         return 1
-    # ※ 报了**最后一次**的 run_id（这个循环最多跑 3 天，一天一轮）。
+    # ※ 报了**最后一次**的 run_id（这个循环最多跑 N 天，一天一轮）。
     _ledger_hint(st, outcome.run_id)
     _say()
     _say("下一步：python -m yechao serve")
