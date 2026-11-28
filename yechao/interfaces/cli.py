@@ -960,6 +960,8 @@ def _cmd_digest(args: Args) -> int:
 
 def _cmd_cloud(args: Args) -> int:
     """云端二次处理 —— **只发脱敏后的条目，不发原文**。"""
+    from datetime import date as _date
+
     from yechao.application import cloud_refine
     from yechao.bootstrap import make_app_or_explain
 
@@ -989,9 +991,29 @@ def _cmd_cloud(args: Args) -> int:
     _say("  出网内容：脱敏后的结构化条目（不含原文、人名、QQ 号、群名）")
     _say()
 
-    from yechao.domain.synth import CORPUS
+    # ── 定日期 ──
+    # ※ 与 `digest` 同一条判据：**从库里取**，不是硬编码合成语料。
+    #   旧实现写死 `CORPUS` 最后一天，用户导入真实数据后它会处理错误的一天
+    #   —— 而 dry-run 的输出看起来完全正常。
+    if args.date:
+        day = args.date.strip()
+        try:
+            _date.fromisoformat(day)
+        except ValueError:
+            _fail(f"--date 不是 YYYY-MM-DD：{day!r}")
+            app.close()
+            return 2
+        why = "由 --date 指定"
+    else:
+        latest = _latest_item_day(app)
+        if latest is None:
+            day = app.clock.day_of(app.clock.now())
+            why = "库里没有条目，用今天"
+        else:
+            day, why = latest, "库里最新条目那一天"
+    _say(f"  基准 {day}（{why}）")
+    _say()
 
-    day = app.clock.day_of(max(c.msg.ts for c in CORPUS))
 
     if args.dry_run:
         # ※ dry-run 要**真的显示会发什么**，不是只说「将发送 N 条」。
