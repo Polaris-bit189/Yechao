@@ -235,3 +235,26 @@ export const IcBriefcase = ({ size = 13, className }: Props) =>
       <path d="M2.4 8.9h11.2" />
     </>
   ))
+// ── 推荐 ────────────────────────────────────────────────────
+
+export const IcRecommend = ({ size = 15, className }: Props) =>
+  mk(size, className, (
+    <>
+      <path d="M8 2.2 9.6 6l3.8 1.6L9.6 9.2 8 13l-1.6-3.8L2.6 7.6 6.4 6z" />
+      <path d="M12.4 11.2v2.6M13.7 12.5h-2.6" />
+    </>
+  ))
+
+export const IcStar = ({
+  size = 13,
+  className,
+  filled = false,
+}: Props & { filled?: boolean }) => (
+  <svg
+    {...base(size)}
+    className={className}
+    fill={filled ? 'currentColor' : 'none'}
+  >
+    <path d="m8 2.2 1.7 3.5 3.8.55-2.75 2.68.65 3.8L8 10.9l-3.4 1.8.65-3.8L2.5 6.25l3.8-.55z" />
+  </svg>
+)

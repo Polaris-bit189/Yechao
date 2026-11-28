@@ -17,6 +17,13 @@
   .shell.is-bare .main {
     padding-top: var(--s6);
   }
+
+  /* ※ 桌面侧栏从 x=0 起，菜单按内容撑开后**靠左**锚定才不会跑到视口左缘外
+     （移动端是 `right:0` 向左展开，见基础样式）。 */
+  .themebox {
+    left: 0;
+    right: auto;
+  }
 }
 
 /* ── 导航 ──────────────────────────────────────────────────── */
@@ -141,6 +148,11 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  /* ※ 触控目标 ≥44 —— T7 判据。窄屏（<768）第一行是 row 方向，
+     「撤销 / 主题」在空间紧张时被压到 34px 宽；这里给出真实下限，
+     不靠放大字号或透明遮罩撑命中区。 */
+  min-width: 44px;
+  min-height: 44px;
   padding: 6px var(--s2);
   border-radius: var(--r1);
   color: var(--fg-3);
@@ -164,8 +176,13 @@
 .themebox {
   position: absolute;
   top: calc(100% + 5px);
-  left: 0;
-  width: 100%;
+  /* ※ 宽度**跟内容走**。原来 `left:0; width:100%` 继承触发按钮的 44px，
+     菜单只剩 44px 宽（实测 44×241）：五个主题名竖排、说明挤成多行，不可用。
+     改成按内容撑开，并从**右侧向左展开**（`right:0`），320–420 都不溢出右缘。 */
+  right: 0;
+  left: auto;
+  width: max-content;
+  min-width: 100%;
   padding: 4px;
   border: 1px solid var(--line-2);
   border-radius: var(--r2);
@@ -176,15 +193,26 @@
 }
 
 .themebox__row {
+  /* ※ 触控目标 ≥44 —— T7 判据。宽度**自己**给下限：`.themebox` 是
+     `width:100%`，跟着触发按钮走，窄屏下缩到 34px（实测 34×46 未通过）。
+     不靠透明遮罩 / 伪元素 / transform，把行**本身**撑到 ≥44。 */
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   width: 100%;
+  min-width: 44px;
+  min-height: 44px;
   padding: 5px var(--s2);
   border-radius: var(--r1);
   color: var(--fg-2);
   font-size: var(--fs-sub);
   text-align: left;
+}
+
+.themebox__row span,
+.themebox__row em {
+  /* ※ 标签与说明各占一行，不换行 —— 否则窄菜单里每个字都竖着排。 */
+  white-space: nowrap;
 }
 
 .themebox__row em {
@@ -283,71 +311,41 @@
   }
 }
 
-/* ── 窄屏：导航变顶部两行 ──────────────────────────────────── */
+/* ── 新版本提示 ────────────────────────────────────────────── */
 
-@media (max-width: 767px) {
-  .rail {
-    position: sticky;
-    top: 0;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    width: auto;
-    padding: var(--s2) var(--s3);
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .rail__brand {
-    flex-shrink: 0;
-    padding: 0 var(--s3) 0 0;
-    font-size: var(--fs-card);
-  }
-
-  /* 页面标签横排，可以横滑。 */
-  .rail__nav {
-    flex-direction: row;
-    gap: 2px;
-    width: 100%;
-    margin-top: var(--s2);
-    overflow-x: auto;
-    order: 3;
-  }
-
-  .rail__link {
-    width: auto;
-    padding: 5px var(--s2);
-    white-space: nowrap;
-  }
-
-  .rail__link svg {
-    display: none;
-  }
-
-  .rail__tail {
-    flex-direction: row;
-    gap: var(--s2);
-    margin-top: 0;
-    margin-left: auto;
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  .rail__small {
-    width: auto;
-    padding: 4px var(--s2);
-  }
-
-  .rail__small svg {
-    display: none;
-  }
-
-  .rail__help {
-    position: static;
-  }
-
-  .main {
-    margin-left: 0;
-    padding: var(--s4) var(--s3) var(--s6);
-  }
+/* 不常驻：只有 Service Worker 报「有新版本在等」时才出现。
+   放在 toast 上方一档，避免与操作反馈叠在一起。 */
+.updatebar {
+  position: fixed;
+  bottom: calc(var(--s5) + 44px);
+  left: 50%;
+  z-index: 61;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  max-width: calc(100vw - 2 * var(--s3));
+  padding: 6px 6px 6px var(--s4);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+  color: var(--fg);
+  font-size: var(--fs-note);
+  transform: translateX(-50%);
 }
+
+.updatebar__go {
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-note);
+  white-space: nowrap;
+}
+
+/* ── 窄屏 ──────────────────────────────────────────────────── */
+
+/* 窄屏（≤767px）的导航/内容规则**已全部迁到 src/styles/mobile.css** ——
+ * 它在本文件之后引入，覆盖得动这里；两份并存时「谁生效」取决于 import
+ * 顺序，会变成改哪份都不确定（misc.css 顶部的注释记过这个坑）。 */

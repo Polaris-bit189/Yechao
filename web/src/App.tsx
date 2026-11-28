@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { stepBack } from './api'
 import { Sky } from './ui/Sky'
 import { Remind, remindAnswered } from './ui/Remind'
@@ -9,7 +9,10 @@ import { KindsPage } from './pages/KindsPage'
 import { MonthPage } from './pages/MonthPage'
 import { BoundaryPage } from './pages/BoundaryPage'
 import { SetupPage } from './pages/SetupPage'
+import { RecommendPage } from './pages/RecommendPage'
 import { EGG, MENU, paint, persist, stored, watchEgg, type ThemeId } from './lib/theme'
+import { PWA_UPDATE_EVENT, isPwaUpdateEvent } from './pwa/register'
+import { OfflineBanner } from './ui/OfflineBanner'
 import {
   IcBoundary,
   IcDigest,
@@ -17,6 +20,7 @@ import {
   IcKinds,
   IcMonth,
   IcPalette,
+  IcRecommend,
   IcSetup,
   IcStream,
   IcUndo,
@@ -26,11 +30,15 @@ import './App.css'
 // 这份 CSS —— 于是提醒条、帮助卡、页面头的规则全部不生效。
 // 症状是「元素在、样式没了」，而控制台一个错都不报。
 import './ui/misc.css'
+// 移动端外壳样式。**必须放在最后**：它覆盖 App.css / misc.css 里的桌面与
+// 旧窄屏规则，靠的就是引入顺序。见 mobile.css 顶部的说明。
+import './styles/mobile.css'
 
-type Page = 'day' | 'stream' | 'kinds' | 'month' | 'boundary' | 'setup'
+type Page = 'day' | 'recommend' | 'stream' | 'kinds' | 'month' | 'boundary' | 'setup'
 
 const PAGES = [
   { id: 'day' as Page, label: '日报', Icon: IcDigest },
+  { id: 'recommend' as Page, label: '推荐', Icon: IcRecommend },
   { id: 'stream' as Page, label: '信息流', Icon: IcStream },
   { id: 'kinds' as Page, label: '类目', Icon: IcKinds },
   { id: 'month' as Page, label: '日历', Icon: IcMonth },
@@ -65,7 +73,10 @@ function badgeOf(page: Page, theme: ThemeId): string {
  * 形态差异（侧栏 / 顶栏）全部交给 CSS 断点，结构不变。
  */
 export function App() {
-  const [page, setPage] = useState<Page>('day')
+  const [page, setPage] = useState<Page>(() => {
+    const fromHash = window.location.hash.replace('#', '')
+    return PAGES.some((p) => p.id === fromHash) ? (fromHash as Page) : 'day'
+  })
   const [theme, setTheme] = useState<ThemeId>(stored)
   const [tick, setTick] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -75,8 +86,22 @@ export function App() {
   const [toastOut, setToastOut] = useState(false)
   // 提醒条问过没有。问过就不显示，顶部那 36px 也不留（见 App.css 的 .is-bare）。
   const [remindDone, setRemindDone] = useState(remindAnswered)
+  // 有新版本在等待：由 register.ts 发事件，用户点「更新」才接管。
+  const [updateWorker, setUpdateWorker] = useState<ServiceWorker | null>(null)
+  const wantReload = useRef(false)
+  // 顶部标签条（窄屏下可横滑）。切页时把选中的标签滚进视野。
+  const navRef = useRef<HTMLUListElement>(null)
 
   const refresh = useCallback(() => setTick((n) => n + 1), [])
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = window.location.hash.replace('#', '')
+      if (PAGES.some((p) => p.id === next)) setPage(next as Page)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
 
   useEffect(() => {
     // ※ 传 true：走到这里一定是**用户切了主题**（首帧那次上色在 main.tsx 里，
@@ -87,6 +112,24 @@ export function App() {
 
   // 空白处敲 katsuji 切到彩蛋。
   useEffect(() => watchEgg(() => setTheme(EGG.id)), [])
+
+  // 切页时把选中的标签滚到标签条中间 —— 否则横滑条停在旧位置，
+  // 当前页可能在屏幕外。只在标签条**溢出**时滚；桌面侧栏是纵向排列、
+  // 不会溢出，这段逻辑对它是空转。
+  // ※ 只有一套导航 DOM（规格硬要求），所以直接查 `.rail__link.is-on`。
+  useEffect(() => {
+    const nav = navRef.current
+    if (!nav) return
+    if (nav.scrollWidth <= nav.clientWidth) return
+    const on = nav.querySelector<HTMLElement>('.rail__link.is-on')
+    if (!on) return
+    const navRect = nav.getBoundingClientRect()
+    const onRect = on.getBoundingClientRect()
+    // 让选中项的中心对齐标签条的中心。
+    const delta = onRect.left - navRect.left - (navRect.width - onRect.width) / 2
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    nav.scrollTo({ left: nav.scrollLeft + delta, behavior: reduce ? 'auto' : 'smooth' })
+  }, [page])
 
   useEffect(() => {
     if (!toast) return
@@ -99,6 +142,24 @@ export function App() {
       clearTimeout(gone)
     }
   }, [toast])
+
+  // 新版本：页面提示，用户点了才接管并刷新一次。
+  // ※ 首次安装时 controller 为空，不提示；只有「已经受控 + 发现 waiting」才是更新。
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const onUpdate = (e: Event) => {
+      if (isPwaUpdateEvent(e)) setUpdateWorker(e.detail)
+    }
+    const onController = () => {
+      if (wantReload.current) window.location.reload()
+    }
+    window.addEventListener(PWA_UPDATE_EVENT, onUpdate)
+    navigator.serviceWorker.addEventListener('controllerchange', onController)
+    return () => {
+      window.removeEventListener(PWA_UPDATE_EVENT, onUpdate)
+      navigator.serviceWorker.removeEventListener('controllerchange', onController)
+    }
+  }, [])
 
   async function undo() {
     try {
@@ -124,7 +185,7 @@ export function App() {
             <span>{badgeOf(page, theme)}</span>
           </div>
 
-          <ul className="rail__nav">
+          <ul className="rail__nav" ref={navRef}>
             {PAGES.map(({ id, label, Icon }) => (
               <li key={id}>
                 <button
@@ -195,8 +256,14 @@ export function App() {
               不是全局状态。 */}
           <Remind onDone={() => setRemindDone(true)} />
 
+          {/* 离线/缓存横幅是**流内**元素：它推开内容，不盖住第一屏。 */}
+          <OfflineBanner />
+
           <div className="main__col">
             {page === 'day' && <DayPage key={`d${tick}`} />}
+            {page === 'recommend' && (
+              <RecommendPage key={`r${tick}`} onChanged={refresh} />
+            )}
             {page === 'stream' && <StreamPage key={`s${tick}`} onChanged={refresh} />}
             {page === 'kinds' && <KindsPage key={`k${tick}`} />}
             {page === 'month' && <MonthPage key={`m${tick}`} />}
@@ -209,6 +276,23 @@ export function App() {
       {toast && (
         <div className={toastOut ? 'toast is-out' : 'toast'} role="status">
           {toast}
+        </div>
+      )}
+
+      {updateWorker && (
+        <div className="updatebar" role="status">
+          <span>新版本可用</span>
+          <button
+            type="button"
+            className="updatebar__go"
+            onClick={() => {
+              wantReload.current = true
+              updateWorker.postMessage({ type: 'SKIP_WAITING' })
+              setUpdateWorker(null)
+            }}
+          >
+            更新
+          </button>
         </div>
       )}
 

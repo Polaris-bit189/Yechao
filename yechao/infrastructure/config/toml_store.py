@@ -48,6 +48,10 @@ SETTINGS_FILE = "settings.toml"
 #: ※ 追踪规则。它**不是**第四个数据源，是流水线上的一层标记 ——
 #: 见 `application/track.py` 的模块 docstring。
 TRACKS_FILE = "tracks.toml"
+#: 课表。它不是条目，也不进主库 —— 见 `domain/conflicts.py::Course`。
+COURSES_FILE = "courses.toml"
+#: 偏好设置。画像与信号入库，设置留在这份用户可读可改的文件里。
+PREFERENCE_FILE = "preference.toml"
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -252,6 +256,72 @@ class TomlConfigStore:
         ]}
         _atomic_write(self.persons_path, dumps_toml(data))
 
+    # ── 课表 ────────────────────────────────────────────────────
+    #
+    # ※ 文件不存在 ⇒ **空列表**（还没导入），不是 ``None``。
+    # ``None`` 留给「文件在、但读不出来」—— 见 `Course` 的使用方
+    # `course_conflicts` 与 `App.load_courses` 的语义。
+
+    @property
+    def courses_path(self) -> Path:
+        return self.dir / COURSES_FILE
+
+    def courses(self) -> list[Any]:
+        """读课表。坏行**抛**，不跳过。"""
+        from yechao.domain.conflicts import Course
+
+        raw = load_toml(self.courses_path)
+        rows = raw.get("course")
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise ConfigError(
+                f"{self.courses_path} 的 `[[course]]` 不是一个数组 —— "
+                f"少写了一个 s 或写成了 `[course]`"
+            )
+        out: list[Course] = []
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise ConfigError(f"{self.courses_path} 第 {i + 1} 节课不是一张表")
+            if "start" not in row:
+                raise ConfigError(
+                    f"{self.courses_path} 第 {i + 1} 节课没有 `start`"
+                )
+            try:
+                start = int(row["start"])
+                end = int(row.get("end") or (start + 90 * 60))
+            except (TypeError, ValueError):
+                raise ConfigError(
+                    f"{self.courses_path} 第 {i + 1} 节课的 start/end "
+                    f"不是整数 Unix 秒"
+                ) from None
+            if end <= start:
+                raise ConfigError(
+                    f"{self.courses_path} 第 {i + 1} 节课的 end 不晚于 start"
+                )
+            place = row.get("place")
+            out.append(
+                Course(
+                    label=str(row.get("label") or "课"),
+                    start=start,
+                    end=end,
+                    place=str(place) if place else None,
+                )
+            )
+        return out
+
+    def set_courses(self, courses: list[Any]) -> None:
+        data = {"course": [
+            {
+                "label": c.label,
+                "start": c.start,
+                "end": c.end,
+                **({"place": c.place} if c.place else {}),
+            }
+            for c in courses
+        ]}
+        _atomic_write(self.courses_path, dumps_toml(data))
+
     # ── 追踪 ────────────────────────────────────────────────────
     #
     # ※ **文件不存在 ⇒ 空列表**（不是报错）：追踪是**可选**的一层，
@@ -396,13 +466,24 @@ class TomlConfigStore:
             base_url=str(raw.get("base_url") or ""),
             model=str(raw.get("model") or ""),
             enable_thinking=None if et is None else bool(et),
+            max_tokens=self._read_max_tokens(raw, section="llm"),
         )
 
     def set_llm(self, settings: Any) -> None:
+        from yechao.domain.config_models import LlmConfig
+
         data = self.settings()
+        # ※ `getattr` 而不是直接取：接口层可能构造一个**没有**这个字段的
+        #   旧形状对象（`LlmConfig` 之外的类型）。那种时候按默认值写，
+        #   而不是 500 —— 配置页少一个输入框不该让整页崩掉。
+        mt = getattr(settings, "max_tokens", LlmConfig.max_tokens)
         data["llm"] = {
             "base_url": settings.base_url,
             "model": settings.model,
+            # ※ 只有**偏离默认值**时才写它 —— 与 enable_thinking 的取舍不同：
+            #   那个键「不写」有语义（= 不发字段），这个键「不写」只是用默认，
+            #   所以默认值不落盘，配置页看起来才干净。
+            **({"max_tokens": mt} if mt != LlmConfig.max_tokens else {}),
         }
         # ※ **`None` 时把键删掉**，而不是写一个 `null`（TOML 也没有 null）。
         # 「不发这个字段」在配置文件里的表示就是**没有这个键**。
@@ -427,6 +508,7 @@ class TomlConfigStore:
             base_url=str(raw.get("base_url") or ""),
             model=str(raw.get("model") or ""),
             enable_thinking=None if et is None else bool(et),
+            max_tokens=self._read_max_tokens(raw, section="cloud"),
         )
 
     def set_cloud(self, settings: Any) -> None:
@@ -435,9 +517,89 @@ class TomlConfigStore:
             "base_url": settings.base_url,
             "model": settings.model,
         }
+        # 与 `set_llm` 同一条取舍：只有偏离默认值才落盘；缺字段按默认。
+        from yechao.domain.config_models import CloudConfig
+
+        mt = getattr(settings, "max_tokens", CloudConfig.max_tokens)
+        if mt != CloudConfig.max_tokens:
+            data["cloud"]["max_tokens"] = mt
         if settings.enable_thinking is not None:
             data["cloud"]["enable_thinking"] = settings.enable_thinking
         self.set_settings(data)
+
+    def _read_max_tokens(self, raw: dict, *, section: str) -> int:
+        """读 `max_tokens`：缺省用默认，**写错就报**。
+
+        ※ 抽成一个函数是因为 `[llm]` 与 `[cloud]` 各读一遍 —— 两份校验
+        逻辑迟早漂移，而这一处的漂移症状是「本地配了、云端没生效」，
+        排查时会先怀疑端点。
+        """
+        from yechao.domain.config_models import LlmConfig
+
+        mt_raw = raw.get("max_tokens", None)
+        if mt_raw is None:
+            return LlmConfig.max_tokens
+        try:
+            mt = int(mt_raw)
+        except (TypeError, ValueError) as e:
+            raise ConfigError(
+                f"{self.settings_path} 的 `[{section}] max_tokens` 不是整数：{mt_raw!r}"
+            ) from e
+        if mt <= 0:
+            raise ConfigError(
+                f"{self.settings_path} 的 `[{section}] max_tokens` 必须为正：{mt}"
+            )
+        return mt
+
+    # ── 地图 ────────────────────────────────────────────────────
+
+    #: `[map]` 允许的键。**不认识就报错**，不静默忽略 —— 一个拼错的键
+    #: 会让用户以为「我关了地图」，而实际仍在用默认值。
+    _MAP_KEYS = frozenset({
+        "enabled", "provider", "geocode_url", "matrix_url", "profile",
+        "timeout_seconds", "min_interval_seconds", "user_agent",
+        "geocode_ttl_seconds", "matrix_ttl_seconds", "max_places",
+    })
+
+    def map(self) -> Any:
+        """读 `[map]`。缺失 ⇒ 默认值（OSM）。"""
+        from yechao.domain.config_models import MapConfig
+
+        raw = self.settings().get("map") or {}
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{self.settings_path} 的 `[map]` 不是一张表")
+        unknown = set(raw) - self._MAP_KEYS
+        if unknown:
+            raise ConfigError(
+                f"{self.settings_path} 的 `[map]` 有不认识的键：{sorted(unknown)}；"
+                f"允许的键是 {sorted(self._MAP_KEYS)}"
+            )
+        try:
+            return MapConfig(
+                enabled=bool(raw.get("enabled", True)),
+                provider=str(raw.get("provider", "osm")),
+                geocode_url=str(
+                    raw.get("geocode_url", MapConfig.geocode_url)
+                ),
+                matrix_url=str(raw.get("matrix_url", MapConfig.matrix_url)),
+                profile=str(raw.get("profile", MapConfig.profile)),
+                timeout_seconds=float(
+                    raw.get("timeout_seconds", MapConfig.timeout_seconds)
+                ),
+                min_interval_seconds=float(
+                    raw.get("min_interval_seconds", MapConfig.min_interval_seconds)
+                ),
+                user_agent=str(raw.get("user_agent", MapConfig.user_agent)),
+                geocode_ttl_seconds=int(
+                    raw.get("geocode_ttl_seconds", MapConfig.geocode_ttl_seconds)
+                ),
+                matrix_ttl_seconds=int(
+                    raw.get("matrix_ttl_seconds", MapConfig.matrix_ttl_seconds)
+                ),
+                max_places=int(raw.get("max_places", MapConfig.max_places)),
+            )
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{self.settings_path} 的 `[map]` 值不合法：{e}") from None
 
     def nicknames(self) -> list[str]:
         """已知的成员昵称 —— 姓名脱敏的**名单来源**。
@@ -462,3 +624,42 @@ class TomlConfigStore:
             for n in getattr(g, "members", ()) or ():
                 out2.append(str(n))
         return out2
+
+    # ── 偏好设置 ────────────────────────────────────────────────
+
+    @property
+    def preference_path(self) -> Path:
+        return self.dir / PREFERENCE_FILE
+
+    def preference(self) -> Any:
+        """读偏好设置；文件不存在 ⇒ 内置默认并标记 `builtin`。"""
+        from yechao.domain.preference.settings import PreferenceSettings
+
+        raw = load_toml(self.preference_path)
+        if not raw:
+            return PreferenceSettings(source="builtin")
+        return PreferenceSettings.from_mapping(raw)
+
+    def set_preference(self, settings: Any) -> None:
+        from yechao.domain.preference.settings import PreferenceSettings
+
+        if not isinstance(settings, PreferenceSettings):
+            raise ConfigError("偏好设置必须是 PreferenceSettings")
+        data = {k: v for k, v in settings.to_mapping().items() if v is not None}
+        _atomic_write(self.preference_path, dumps_toml(data))
+
+    def preference_model(self) -> Any:
+        """读 `[preference_model]` 端点，与“是否允许模型分析”分开。"""
+        from yechao.domain.config_models import CloudConfig
+
+        raw = self.settings().get("preference_model") or {}
+        if not isinstance(raw, dict):
+            raise ConfigError(
+                f"{self.settings_path} 的 `[preference_model]` 不是一张表"
+            )
+        et = raw.get("enable_thinking", None)
+        return CloudConfig(
+            base_url=str(raw.get("base_url") or ""),
+            model=str(raw.get("model") or ""),
+            enable_thinking=None if et is None else bool(et),
+        )

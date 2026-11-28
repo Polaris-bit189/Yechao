@@ -663,6 +663,23 @@ class MySQLStore:
         rows, _ = self._item_query(extra=extra, args=args)
         return rows
 
+    def items_in_window(self, *, since: int, until: int) -> list[Any]:
+        """`start_ts` 或 `deadline_ts` 落在窗口内的可见条目。
+
+        ※ 与 SQLite 那条**逐字对齐**：两个条件取并集，任一时间命中就返回。
+        """
+        rows, _ = self._item_query(
+            extra=(
+                "AND ("
+                "(i.start_ts IS NOT NULL AND i.start_ts >= %s AND i.start_ts < %s)"
+                " OR "
+                "(i.deadline_ts IS NOT NULL AND i.deadline_ts >= %s AND i.deadline_ts < %s)"
+                ")"
+            ),
+            args=[since, until, since, until],
+        )
+        return rows
+
     def search(self, **filters: Any) -> tuple[list[Any], int]:
         """查条目。返回 `(本页, 总数)`。
 
@@ -1154,6 +1171,110 @@ class MySQLStore:
         )
         return bool(row and row["cancel_requested"])
 
+    # ── 手工待办 ────────────────────────────────────────────────
+
+    def insert_manual_task(self, task: Any) -> int:
+        with self._transaction():
+            _, task_id = self._exec(
+                "INSERT INTO `manual_tasks` "
+                "(`day`, `title`, `detail`, `place`, `deadline_ts`, "
+                " `duration_seconds`, `created_at`, `deleted`) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,0)",
+                (
+                    task.day, task.title, task.detail, task.place,
+                    task.deadline_ts, task.duration_seconds,
+                    int(task.created_at or 0),
+                ),
+            )
+        return int(task_id)
+
+    def manual_tasks_for_day(self, day: str) -> list[Any]:
+        rows = self._rows(
+            "SELECT `task_id`, `day`, `title`, `detail`, `place`, "
+            "`deadline_ts`, `duration_seconds`, `created_at`, `deleted` "
+            "FROM `manual_tasks` WHERE `day` = %s AND `deleted` = 0 "
+            "ORDER BY `created_at`, `task_id`",
+            (day,),
+        )
+        return [_row_to_manual_task(r) for r in rows]
+
+    def soft_delete_manual_task(
+        self, task_id: int, *, actor: str = "", ts: int = 0
+    ) -> bool:
+        with self._transaction():
+            affected, _ = self._exec(
+                "UPDATE `manual_tasks` SET `deleted` = 1, `deleted_at` = %s "
+                "WHERE `task_id` = %s AND `deleted` = 0",
+                (int(ts), int(task_id)),
+            )
+        return affected > 0
+
+    # ── 收藏 / 移出安排 ────────────────────────────────────────
+
+    def add_favorite(self, item_id: int, day: str, created_at: int = 0) -> None:
+        with self._transaction():
+            self._exec(
+                "INSERT INTO `favorites` (`item_id`, `day`, `created_at`, `deleted`) "
+                "VALUES (%s,%s,%s,0) "
+                "ON DUPLICATE KEY UPDATE `day` = VALUES(`day`), "
+                "`created_at` = VALUES(`created_at`), `deleted` = 0",
+                (int(item_id), str(day), int(created_at)),
+            )
+
+    def remove_favorite(self, item_id: int) -> bool:
+        with self._transaction():
+            affected, _ = self._exec(
+                "UPDATE `favorites` SET `deleted` = 1 "
+                "WHERE `item_id` = %s AND `deleted` = 0",
+                (int(item_id),),
+            )
+        return affected > 0
+
+    def favorites_for_day(self, day: str) -> list[Any]:
+        rows = self._rows(
+            "SELECT `item_id`, `day`, `created_at` FROM `favorites` "
+            "WHERE `day` = %s AND `deleted` = 0 "
+            "ORDER BY `created_at`, `item_id`",
+            (str(day),),
+        )
+        return [
+            {
+                "item_id": int(r["item_id"]),
+                "day": str(r["day"]),
+                "created_at": int(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def favorite_item_ids(self) -> set[int]:
+        rows = self._rows("SELECT `item_id` FROM `favorites` WHERE `deleted` = 0")
+        return {int(r["item_id"]) for r in rows}
+
+    def exclude_from_schedule(
+        self, day: str, ref_key: str, created_at: int = 0
+    ) -> None:
+        with self._transaction():
+            self._exec(
+                "INSERT IGNORE INTO `schedule_exclusions` "
+                "(`day`, `ref_key`, `created_at`) VALUES (%s,%s,%s)",
+                (str(day), str(ref_key), int(created_at)),
+            )
+
+    def excluded_for_day(self, day: str) -> set[str]:
+        rows = self._rows(
+            "SELECT `ref_key` FROM `schedule_exclusions` WHERE `day` = %s",
+            (str(day),),
+        )
+        return {str(r["ref_key"]) for r in rows}
+
+    def remove_exclusion(self, day: str, ref_key: str) -> None:
+        with self._transaction():
+            self._exec(
+                "DELETE FROM `schedule_exclusions` "
+                "WHERE `day` = %s AND `ref_key` = %s",
+                (str(day), str(ref_key)),
+            )
+
     # ── 杂项 ────────────────────────────────────────────────────
 
     def get_kv(self, key: str) -> str | None:
@@ -1175,3 +1296,22 @@ class MySQLStore:
                 "ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
                 (key, value),
             )
+
+
+# ── 手工待办 ────────────────────────────────────────────────────────
+
+
+def _row_to_manual_task(row: Any) -> Any:
+    from yechao.domain.manual import ManualTask
+
+    return ManualTask(
+        task_id=int(row["task_id"]),
+        day=str(row["day"]),
+        title=str(row["title"]),
+        detail=row["detail"],
+        place=row["place"],
+        deadline_ts=row["deadline_ts"],
+        duration_seconds=int(row["duration_seconds"]),
+        created_at=int(row["created_at"] or 0),
+        deleted=bool(row["deleted"]),
+    )

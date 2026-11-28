@@ -46,8 +46,15 @@ from fastapi.staticfiles import StaticFiles
 
 from yechao.domain.errors import (
     ConfigError,
+    ConsentRequired,
+    MapError,
     NotFound,
     NotWired,
+    PersonalizationOff,
+    PreferenceValidationError,
+    RateLimited,
+    RebuildBusy,
+    StalePlan,
     ValidationError,
     YechaoError,
 )
@@ -90,6 +97,17 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _ve(_r: Request, exc: ValidationError) -> JSONResponse:
         return _error(400, str(exc))
 
+    @app.exception_handler(PreferenceValidationError)
+    async def _pve(_r: Request, exc: PreferenceValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": str(exc),
+                "field": exc.field,
+                "allowed_range": getattr(exc, "allowed_range", ""),
+            },
+        )
+
     @app.exception_handler(ConfigError)
     async def _ce(_r: Request, exc: ConfigError) -> JSONResponse:
         return _error(400, str(exc))
@@ -100,19 +118,88 @@ def install_error_handlers(app: FastAPI) -> None:
         # 完全不同的方向。
         return _error(501, str(exc))
 
+    @app.exception_handler(StalePlan)
+    async def _stale(_r: Request, exc: StalePlan) -> JSONResponse:
+        # 与 400 分开：日程在预览之后变了，用户该做的是**重新预览**，
+        # 不是改参数。
+        return _error(409, str(exc))
+
+    @app.exception_handler(MapError)
+    async def _map(_r: Request, exc: MapError) -> JSONResponse:
+        # ※ 424 而不是 5xx：地图服务挂了不等于夜抄后端挂了。5xx 会让前端
+        # 挂出一条假的离线横幅，并把它算进「后端不可达」。
+        return _error(424, str(exc))
+
+    @app.exception_handler(ConsentRequired)
+    async def _consent(_r: Request, exc: ConsentRequired) -> JSONResponse:
+        return _error(403, str(exc))
+
+    @app.exception_handler(PersonalizationOff)
+    async def _off(_r: Request, exc: PersonalizationOff) -> JSONResponse:
+        return _error(403, str(exc))
+
+    @app.exception_handler(RebuildBusy)
+    async def _busy(_r: Request, exc: RebuildBusy) -> JSONResponse:
+        return _error(409, str(exc))
+
+    @app.exception_handler(RateLimited)
+    async def _limited(_r: Request, exc: RateLimited) -> JSONResponse:
+        response = _error(429, str(exc))
+        response.headers["Retry-After"] = str(exc.retry_after)
+        return response
+
     @app.exception_handler(YechaoError)
     async def _ye(_r: Request, exc: YechaoError) -> JSONResponse:
         return _error(500, str(exc))
 
 
-def create_app(app_obj: Any) -> FastAPI:
+def _require_auth_token(bind_host: str) -> str:
+    """绑非回环地址时，令牌**必须**有；没有就抛，不静默放行。
+
+    ※ 抛而不是「用个随机默认值」：随机值意味着服务起来了、但没人知道令牌，
+    于是**所有请求 401** —— 那看起来像鉴权在工作，实际是服务不可用，
+    而用户会去查网络、查端口，方向全错。
+    """
+    import os
+
+    from yechao.domain.errors import ConfigError
+
+    token = os.environ.get("YECHAO_AUTH_TOKEN", "").strip()
+    if not token:
+        lines = [
+            f"绑在 {bind_host} 上（非回环地址）时必须设令牌，否则写接口对公网敞开。",
+            "  在环境变量里设：",
+            "    YECHAO_AUTH_TOKEN=<一个长随机串>",
+            '  生成一个：python -c "import secrets;print(secrets.token_urlsafe(32))"',
+            "  只绑本机（默认）则不需要令牌：python -m yechao serve",
+        ]
+        raise ConfigError("\n".join(lines))
+    if len(token) < 16:
+        raise ConfigError(
+            f"YECHAO_AUTH_TOKEN 太短（{len(token)} 字符）。"
+            "暴露在公网上的令牌至少 16 字符。"
+        )
+    return token
+
+
+def create_app(app_obj: Any, *, bind_host: str | None = None) -> FastAPI:
     """建一个 FastAPI 应用。
 
     `app_obj` 是 `bootstrap.App` —— ※ 它在这里只被**读**，
     本层不做任何业务判断。
+
+    `bind_host` 决定要不要上鉴权中间件：绑回环不校验（本机单人工具），
+    绑其它地址时**必须**有令牌，见 `auth.needs_auth` 那段判据。
+    它由 `_cmd_serve` 传进来 —— 那是唯一知道「这个进程绑在哪」的地方。
     """
+    from yechao.interfaces.auth import AuthMiddleware, needs_auth
+
     api = FastAPI(title="夜抄", docs_url="/api/docs", openapi_url="/api/openapi.json")
     install_error_handlers(api)
+
+    if needs_auth(bind_host):
+        token = _require_auth_token(bind_host)
+        api.add_middleware(AuthMiddleware, token=token)
 
     # ── 展示用的查找表 ────────────────────────────────────────
     #
@@ -231,7 +318,9 @@ def create_app(app_obj: Any) -> FastAPI:
         return out
 
     @api.patch("/api/items/{item_id}")
-    def set_item_kind(item_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    def set_item_kind(
+        item_id: int, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """改一个条目的字段。目前只有 `kind`。
 
         ※ 是 PATCH 不是 POST：改的是这个条目**已有**的属性，没有新资源
@@ -288,7 +377,11 @@ def create_app(app_obj: Any) -> FastAPI:
         而它其实有事 —— 正是「静默返回少一点」的形状。分页在这里也没有
         意义，日历上没有「下一页」可点。
         """
-        from yechao.domain.conflicts import course_conflicts, find_conflicts, find_duplicates
+        from yechao.domain.conflicts import (
+            course_conflicts,
+            find_conflicts,
+            find_duplicates,
+        )
 
         rows = app_obj.reader.items_with_deadline(since=since, until=until)
         dup = find_duplicates(rows)
@@ -311,6 +404,197 @@ def create_app(app_obj: Any) -> FastAPI:
                 _conflict_out(c) if not isinstance(c, dict) else c for c in cc
             ],
         }
+
+    @api.get("/api/today")
+    def today(day: str | None = None) -> dict[str, Any]:
+        """今天要做的条目 + 课表。
+
+        ※ 它是 GET，所以只碰 `app_obj.reader` 与 `app_obj.config`。
+        底层查询是 `items_in_window()`（开始时刻**或**截止日），
+        不是 `/api/calendar` 的 `items_with_deadline()`。
+        """
+        from yechao.application import today as today_uc
+
+        plan = today_uc.build_today(app_obj.today_deps(), day)
+        kinds, aliases = _kinds()
+        groups = _group_names()
+        return {
+            "day": plan.day,
+            "window": {"since": plan.since, "until": plan.until},
+            "entries": [
+                view.today_entry_out(
+                    e, kinds=kinds, aliases=aliases, group_names=groups
+                )
+                for e in plan.entries
+            ],
+            "courses": [view.course_out(c) for c in plan.courses],
+            "courses_error": plan.courses_error,
+            "manual_tasks": [view.manual_task_out(t) for t in plan.manual_tasks],
+            "favorites": [
+                view.item_out(i, kinds=kinds, aliases=aliases, group_names=groups)
+                for i in plan.favorites
+            ],
+            "duplicates": {str(k): v for k, v in plan.duplicates.items()},
+            "conflicts": [_conflict_out(c) for c in plan.conflicts],
+            "course_conflicts": [
+                _conflict_out(c) if not isinstance(c, dict) else c
+                for c in plan.course_conflicts
+            ],
+        }
+
+    @api.post("/api/courses/import")
+    def import_courses(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """导入课表。`apply=false` 只解析、不写。
+
+        ※ 与 `/api/config/import` 同一条判据：正文走 JSON 字符串，
+        不用 multipart（不为一个接口多引 `python-multipart`）。
+        xlsx 是二进制，走 `content_base64`。
+        """
+        fmt = str(payload.get("format") or "auto")
+        filename = str(payload.get("filename") or "")
+        content = payload.get("content") or ""
+        content_base64 = payload.get("content_base64") or ""
+        apply = bool(payload.get("apply", False))
+        if not isinstance(content, str) or not isinstance(content_base64, str):
+            raise ValidationError(
+                "content / content_base64 必须都是字符串",
+                field="content",
+            )
+        if not content.strip() and not content_base64.strip():
+            raise ValidationError("没有收到课表内容", field="content")
+
+        result = app_obj.import_courses(
+            fmt=fmt,
+            content=content,
+            content_base64=content_base64,
+            filename=filename,
+            apply=apply,
+        )
+        return {
+            "applied": result.applied,
+            "format": result.format,
+            "count": len(result.courses),
+            "courses": [view.course_out(c) for c in result.courses],
+            "warnings": list(result.warnings),
+            "duplicates_removed": result.duplicates_removed,
+        }
+
+    @api.post("/api/manual-tasks")
+    def create_manual_task(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """手工添加一条待办。"""
+        from yechao.application import manual as manual_uc
+
+        title = str(payload.get("title") or "")
+        if not title.strip():
+            raise ValidationError("待办标题不能为空", field="title")
+        duration = payload.get("duration_minutes")
+        if duration is None:
+            raise ValidationError("预计时长（分钟）不能为空", field="duration_minutes")
+        try:
+            minutes = float(duration)
+        except (TypeError, ValueError):
+            raise ValidationError(
+                "预计时长必须是数字（分钟）", field="duration_minutes"
+            ) from None
+
+        deadline = payload.get("deadline_ts")
+        if deadline in (None, ""):
+            deadline_ts = None
+        else:
+            try:
+                deadline_ts = int(deadline)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    "截止时间必须是 Unix 秒", field="deadline_ts"
+                ) from None
+
+        day = payload.get("day")
+        if day is not None and not isinstance(day, str):
+            raise ValidationError("day 必须是 YYYY-MM-DD", field="day")
+
+        task = manual_uc.create_manual_task(
+            app_obj.manual_deps(),
+            title=title,
+            duration_minutes=minutes,
+            place=str(payload.get("place") or ""),
+            detail=str(payload.get("detail") or ""),
+            deadline_ts=deadline_ts,
+            day=day,
+        )
+        return view.manual_task_out(task)
+
+    @api.delete("/api/manual-tasks/{task_id}")
+    def delete_manual_task(task_id: int) -> dict[str, Any]:
+        """软删一条手工待办。"""
+        from yechao.application import manual as manual_uc
+
+        ok = manual_uc.delete_manual_task(app_obj.manual_deps(), task_id)
+        if not ok:
+            raise NotFound(f"没有这条手工待办：{task_id}")
+        return {"deleted": True}
+
+    @api.get("/api/favorites")
+    def list_favorites() -> dict[str, Any]:
+        """所有收藏的 item_id（信息流星标用）。"""
+        return {"item_ids": sorted(app_obj.reader.favorite_item_ids())}
+
+    @api.post("/api/favorites")
+    def add_favorite(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """收藏一条已有条目。落在它自己的行动日；没有时间就落在今天。"""
+        from yechao.application import schedule as schedule_uc
+
+        raw = payload.get("item_id")
+        try:
+            item_id = int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError("item_id 必须是整数", field="item_id") from None
+        return schedule_uc.add_favorite(app_obj.schedule_deps(), item_id)
+
+    @api.delete("/api/favorites/{item_id}")
+    def remove_favorite(item_id: int) -> dict[str, Any]:
+        from yechao.application import schedule as schedule_uc
+
+        ok = schedule_uc.remove_favorite(app_obj.schedule_deps(), item_id)
+        if not ok:
+            raise NotFound(f"这条条目没有被收藏：{item_id}")
+        return {"removed": True}
+
+    @api.post("/api/schedule/exclude")
+    def exclude_schedule(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """把一条安排移出某一天。`manual:` 会软删手工待办；其余只记按天排除。"""
+        from yechao.application import schedule as schedule_uc
+
+        day = str(payload.get("day") or "")
+        key = str(payload.get("key") or "")
+        if not day or not key:
+            raise ValidationError("day 与 key 都不能为空", field="day")
+        return schedule_uc.exclude_from_schedule(app_obj.schedule_deps(), day, key)
+
+    @api.post("/api/routes/plan")
+    def plan_route(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """路线：先预览（零出网），确认后才请求地图。
+
+        `confirm=false` 返回预览；`confirm=true` 必须带 `fingerprint`。
+        """
+        from yechao.application import routes as routes_uc
+
+        day = payload.get("day")
+        if day is not None and not isinstance(day, str):
+            raise ValidationError("day 必须是 YYYY-MM-DD", field="day")
+        confirm = bool(payload.get("confirm", False))
+        fingerprint = str(payload.get("fingerprint") or "")
+        if confirm and not fingerprint:
+            raise ValidationError(
+                "确认规划必须带上预览返回的 fingerprint", field="fingerprint"
+            )
+        if confirm:
+            return routes_uc.plan_route(
+                app_obj.route_deps(),
+                day=day,
+                fingerprint=fingerprint,
+                confirmed=True,
+            )
+        return routes_uc.preview_route(app_obj.route_deps(), day)
 
     @api.get("/api/urgent")
     def urgent(since: str | None = None, until: str | None = None) -> dict[str, Any]:
@@ -438,7 +722,9 @@ def create_app(app_obj: Any) -> FastAPI:
         return {"slug": slug}
 
     @api.put("/api/categories/{slug}")
-    def update_category(slug: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    def update_category(
+        slug: str, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """改名 / 改判据。
 
         ※ 改名走的是**别名** —— 旧 slug 的条目不改 `item_id`，只是显示时
@@ -518,8 +804,10 @@ def create_app(app_obj: Any) -> FastAPI:
                 )
             rows, _ = app_obj.reader.search(kinds=[slug], limit=100000)
             app_obj.store.bulk_set_kind(
-                [i.item_id for i in rows], migrate_to,
-                actor=f"migrate:{slug}", ts=app_obj.clock.now(),
+                [i.item_id for i in rows],
+                migrate_to,
+                actor=f"migrate:{slug}",
+                ts=app_obj.clock.now(),
             )
 
         _snapshot_categories(app_obj)
@@ -547,6 +835,11 @@ def create_app(app_obj: Any) -> FastAPI:
         out = view.digest_summary_out(d)
         out["body_md"] = d.body_md
         out["items"] = [_out(i) for i in items]
+        slots = app_obj.preference_reader.digest_slot(digest_id)
+        out["recommendation_slot"] = {
+            "items": slots,
+            "empty_reason": None if slots else "no_recommendation_run",
+        }
         return out
 
     # ══ 人物 ═══════════════════════════════════════════════════
@@ -588,9 +881,7 @@ def create_app(app_obj: Any) -> FastAPI:
             )
         people = app_obj.config.persons()
         if any(p.account == account for p in people):
-            raise ValidationError(
-                f"这个账号已经在名单里了：{account}", field="account"
-            )
+            raise ValidationError(f"这个账号已经在名单里了：{account}", field="account")
         people.append(
             PersonConfig(
                 account=account, label=label, note=str(payload.get("note") or "")
@@ -781,7 +1072,9 @@ def create_app(app_obj: Any) -> FastAPI:
         return {"id": gid}
 
     @api.patch("/api/groups/{group_id}")
-    def patch_group(group_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    def patch_group(
+        group_id: int, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         import dataclasses
 
         groups_cfg = app_obj.config.groups()
@@ -964,11 +1257,17 @@ def create_app(app_obj: Any) -> FastAPI:
         people = data.get("person") or []
         aliases = data.get("aliases") or {}
         if not isinstance(groups, list) or not isinstance(cats, list):
-            return _error(400, "配置包的形状不对（`[[group]]` / `[[category]]` 要是数组）")
+            return _error(
+                400, "配置包的形状不对（`[[group]]` / `[[category]]` 要是数组）"
+            )
 
         if apply:
             from yechao.domain.categories import Category
-            from yechao.domain.config_models import CategorySet, GroupConfig, PersonConfig
+            from yechao.domain.config_models import (
+                CategorySet,
+                GroupConfig,
+                PersonConfig,
+            )
 
             _snapshot_categories(app_obj)
             # 配置包的输入是**用户手粘进 textarea 的 TOML**，所以
@@ -977,34 +1276,43 @@ def create_app(app_obj: Any) -> FastAPI:
             try:
                 new_groups = [
                     GroupConfig(
-                        id=int(r["id"]), name=str(r.get("name") or ""),
+                        id=int(r["id"]),
+                        name=str(r.get("name") or ""),
                         tier=str(r.get("tier") or "normal"),
                         enabled=bool(r.get("enabled", True)),
                     )
-                    for r in groups if isinstance(r, dict) and "id" in r
+                    for r in groups
+                    if isinstance(r, dict) and "id" in r
                 ]
             except (TypeError, ValueError):
                 return _error(400, "配置包里有个群组的 id 不是数字 —— 改好再导入")
             app_obj.config.set_groups(new_groups)
-            app_obj.config.set_categories(CategorySet(
-                categories=[
-                    Category(
-                        slug=str(r["slug"]),
-                        label=str(r.get("label") or r["slug"]),
-                        # 包里多出来的键忽略掉，不报错。
-                        desc=str(r.get("desc") or ""),
-                    )
-                    for r in cats if isinstance(r, dict) and "slug" in r
-                ],
-                aliases={str(k): str(v) for k, v in dict(aliases).items()},
-            ))
-            app_obj.config.set_persons([
-                PersonConfig(
-                    account=int(r["account"]), label=str(r.get("label") or ""),
-                    note=str(r.get("note") or ""),
+            app_obj.config.set_categories(
+                CategorySet(
+                    categories=[
+                        Category(
+                            slug=str(r["slug"]),
+                            label=str(r.get("label") or r["slug"]),
+                            # 包里多出来的键忽略掉，不报错。
+                            desc=str(r.get("desc") or ""),
+                        )
+                        for r in cats
+                        if isinstance(r, dict) and "slug" in r
+                    ],
+                    aliases={str(k): str(v) for k, v in dict(aliases).items()},
                 )
-                for r in people if isinstance(r, dict) and "account" in r
-            ])
+            )
+            app_obj.config.set_persons(
+                [
+                    PersonConfig(
+                        account=int(r["account"]),
+                        label=str(r.get("label") or ""),
+                        note=str(r.get("note") or ""),
+                    )
+                    for r in people
+                    if isinstance(r, dict) and "account" in r
+                ]
+            )
             if not keep_settings and "settings" in data:
                 notes.append("已采用包里的 [settings]")
             elif keep_settings:
@@ -1016,9 +1324,7 @@ def create_app(app_obj: Any) -> FastAPI:
             # 是超时）。
             pkg_dir = str((data.get("settings") or {}).get("source_db_dir") or "")
             if pkg_dir and not pkg_dir.startswith(("/", "C:", "D:")):
-                warnings.append(
-                    f"包里的 source_db_dir 看起来指向别台机器：{pkg_dir}"
-                )
+                warnings.append(f"包里的 source_db_dir 看起来指向别台机器：{pkg_dir}")
 
         return {
             "applied": apply,
@@ -1035,6 +1341,7 @@ def create_app(app_obj: Any) -> FastAPI:
     @api.get("/api/privacy")
     def privacy() -> dict[str, Any]:
         from yechao.application.audit import summarize
+        from yechao.application.preference import privacy as privacy_uc
 
         entries = app_obj.audit.read_all()
         v = summarize(entries)
@@ -1054,6 +1361,7 @@ def create_app(app_obj: Any) -> FastAPI:
             "clean": v.clean,
             "dirty": v.dirty,
             "hint": v.hint,
+            "preference": privacy_uc.privacy_section(app_obj.preference_deps()),
         }
 
     # ══ 第三方账号授权协议 ═════════════════════════════════════
@@ -1223,6 +1531,125 @@ def create_app(app_obj: Any) -> FastAPI:
             response.status_code = 503
         return body
 
+    # ══ 个性化偏好 ═════════════════════════════════════════════
+
+    from yechao.application.preference import collect as collect_uc
+    from yechao.application.preference import privacy as privacy_uc
+    from yechao.application.preference import profile as pref_profile_uc
+    from yechao.application.preference import settings as pref_settings_uc
+    from yechao.application.preference import recommend as recommend_uc
+    from yechao.domain.preference import vocab as pref_vocab
+
+    def _pref_deps() -> Any:
+        return app_obj.preference_deps()
+
+    def _settings_body(settings: Any, notice: Any) -> dict[str, Any]:
+        return {
+            "settings": settings.to_mapping(),
+            "source": settings.source,
+            "defaults_notice": notice,
+        }
+
+    @api.post("/api/preference/signals")
+    def record_preference_signal(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        return collect_uc.record(_pref_deps(), payload)
+
+    @api.post("/api/preference/signals/{signal_id}/revoke")
+    def revoke_preference_signal(signal_id: str) -> dict[str, Any]:
+        return collect_uc.revoke(_pref_deps(), signal_id)
+
+    @api.get("/api/preference/profile")
+    def preference_profile() -> dict[str, Any]:
+        return pref_settings_uc.profile_view(_pref_deps())
+
+    @api.get("/api/preference/settings")
+    def get_preference_settings() -> dict[str, Any]:
+        settings, notice = pref_settings_uc.current(_pref_deps())
+        return _settings_body(settings, notice)
+
+    @api.put("/api/preference/settings")
+    def put_preference_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        settings, notice = pref_settings_uc.update(_pref_deps(), payload)
+        return _settings_body(settings, notice)
+
+    @api.post("/api/preference/control")
+    def preference_control(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        return pref_settings_uc.control(_pref_deps(), payload)
+
+    @api.post("/api/preference/consent")
+    def preference_consent(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        return pref_settings_uc.accept_consent(_pref_deps(), payload)
+
+    @api.post("/api/preference/rebuild", status_code=202)
+    def preference_rebuild(
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        mode = str(payload.get("mode") or "full")
+        if mode != "full":
+            raise PreferenceValidationError(
+                "只支持全量重建", field="mode", allowed_range="full"
+            )
+        result = pref_profile_uc.rebuild(_pref_deps())
+        return {
+            "job_id": f"preference-rebuild-{result['profile_version']}",
+            "started_at": app_obj.clock.now(),
+            **result,
+        }
+
+    @api.post("/api/preference/reset")
+    def preference_reset(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        if str(payload.get("confirm") or "") != pref_settings_uc.RESET_CONFIRM:
+            raise PreferenceValidationError(
+                "清空画像需要二次确认",
+                field="confirm",
+                allowed_range=pref_settings_uc.RESET_CONFIRM,
+            )
+        deps = _pref_deps()
+        removed = deps.signals.clear_all()
+        deps.signals.append_action(
+            pref_vocab.ActionType.CLEAR.value, at=app_obj.clock.now(), result="ok"
+        )
+        return {"cleared": True, "cleared_at": app_obj.clock.now(), "removed": removed}
+
+    @api.get("/api/preference/export")
+    def preference_export() -> dict[str, Any]:
+        result = pref_settings_uc.export(_pref_deps())
+        if result.get("profile") is not None:
+            _pref_deps().signals.append_action(
+                pref_vocab.ActionType.EXPORT.value,
+                at=app_obj.clock.now(),
+                result="ok",
+            )
+        return result
+
+    @api.post("/api/preference/import")
+    def preference_import(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        return pref_settings_uc.import_pack(_pref_deps(), payload)
+
+    @api.get("/api/preference/privacy")
+    def preference_privacy() -> dict[str, Any]:
+        return privacy_uc.privacy_section(_pref_deps())
+
+    @api.get("/api/preference/metrics")
+    def preference_metrics() -> dict[str, Any]:
+        return privacy_uc.metrics(_pref_deps())
+
+    @api.get("/api/recommendations")
+    def recommendations(
+        limit: int | None = Query(None, ge=1, le=50),
+        window_days: int | None = Query(None, ge=1, le=90),
+        refresh: int = Query(0, ge=0, le=1),
+        for_digest: int = Query(0, ge=0, le=1),
+    ) -> dict[str, Any]:
+        settings, _ = pref_settings_uc.current(_pref_deps())
+        return recommend_uc.recommend(
+            _pref_deps(),
+            limit=int(limit or settings.page_size),
+            window_days=int(window_days or settings.candidate_window_days),
+            refresh=bool(refresh),
+            for_digest=bool(for_digest),
+        )
+
     # ══ 静态页面 ═══════════════════════════════════════════════
 
     _mount_web(api, app_obj)
@@ -1279,21 +1706,24 @@ def _snapshot_categories(app_obj: Any) -> None:
 def _conflict_out(c: Any) -> dict[str, Any]:
     return {
         "a": {
-            "label": c.a.label, "start": c.a.start, "end": c.a.end,
-            "item_id": c.a.item_id, "kind": c.a.kind,
+            "label": c.a.label,
+            "start": c.a.start,
+            "end": c.a.end,
+            "item_id": c.a.item_id,
+            "kind": c.a.kind,
         },
         "b": {
-            "label": c.b.label, "start": c.b.start, "end": c.b.end,
-            "item_id": c.b.item_id, "kind": c.b.kind,
+            "label": c.b.label,
+            "start": c.b.start,
+            "end": c.b.end,
+            "item_id": c.b.item_id,
+            "kind": c.b.kind,
         },
         # ※ `minutes` 是**推算值**（基于假定的 90 分钟时长），
         # 不是抽出来的事实。前端**刻意不显示它**。
         # 字段仍在，因为它是给人看时要的一个具体数（CLI 报告用）。
         "minutes": c.minutes,
     }
-
-
-
 
 
 def _mount_web(api: FastAPI, app_obj: Any) -> None:
@@ -1309,6 +1739,7 @@ def _mount_web(api: FastAPI, app_obj: Any) -> None:
         # 回落：包内自带的 dist（`pip install` 之后的形状）
         dist = _package_web_dist()
     if dist is None or not dist.is_dir():
+
         @api.get("/")
         def _no_web() -> JSONResponse:
             return _error(
@@ -1321,7 +1752,45 @@ def _mount_web(api: FastAPI, app_obj: Any) -> None:
 
     @api.get("/")
     def _index() -> Any:
-        return FileResponse(str(dist / "index.html"))
+        return FileResponse(
+            str(dist / "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @api.get("/index.html")
+    def _index_html() -> Any:
+        return FileResponse(
+            str(dist / "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @api.get("/manifest.webmanifest")
+    def _manifest() -> Any:
+        path = dist / "manifest.webmanifest"
+        if not path.is_file():
+            return _error(
+                501,
+                "dist/manifest.webmanifest 不存在：重新 `cd web && npm run build`。",
+            )
+        return FileResponse(
+            str(path),
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @api.get("/sw.js")
+    def _service_worker() -> Any:
+        path = dist / "sw.js"
+        if not path.is_file():
+            return _error(501, "dist/sw.js 不存在：重新 `cd web && npm run build`。")
+        return FileResponse(
+            str(path),
+            media_type="text/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
 
     api.mount("/", StaticFiles(directory=str(dist), html=True), name="web")
 
@@ -1342,8 +1811,8 @@ def _package_web_dist() -> Any:
 
     here = Path(__file__).resolve()
     for p in (
-        here.parent.parent / "web" / "dist",          # 装出来的包：yechao/web/dist
-        here.parent.parent.parent / "web" / "dist",   # 仓库里跑：<仓库>/web/dist
+        here.parent.parent / "web" / "dist",  # 装出来的包：yechao/web/dist
+        here.parent.parent.parent / "web" / "dist",  # 仓库里跑：<仓库>/web/dist
     ):
         if p.is_dir():
             return p

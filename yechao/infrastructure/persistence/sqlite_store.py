@@ -128,6 +128,23 @@ def init_db(path: str | Path) -> None:
         conn.close()
 
 
+def ensure_schema(path: str | Path) -> None:
+    """旧库升级：只补建缺失的表/索引，**不重建全文索引**。
+
+    ※ 与 MySQL 一致：那边每次启动都 `CREATE TABLE IF NOT EXISTS`，新加的
+    表（例如偏好画像的 `preference_*`）在旧库上会自动出现。SQLite 原来只在
+    库文件**不存在**时才建表 —— 于是旧库配上新代码会在第一次读新表时报
+    `no such table`，而那是一条 500。
+    """
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(path)
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """一个事务。
@@ -561,6 +578,24 @@ class SqliteStore:
             extra += " AND i.deadline_ts < ?"
             args.append(_as_ts(until))
         rows, _ = self._item_query(extra=extra, args=args)
+        return rows
+
+    def items_in_window(self, *, since: int, until: int) -> list[Any]:
+        """`start_ts` 或 `deadline_ts` 落在窗口内的可见条目。
+
+        ※ 这是**并集**：一条同时有开始时刻和截止日的条目只会出现一次
+        （`_item_query` 是按行查的），但两个条件任意一个命中就返回。
+        """
+        rows, _ = self._item_query(
+            extra=(
+                "AND ("
+                "(i.start_ts IS NOT NULL AND i.start_ts >= ? AND i.start_ts < ?)"
+                " OR "
+                "(i.deadline_ts IS NOT NULL AND i.deadline_ts >= ? AND i.deadline_ts < ?)"
+                ")"
+            ),
+            args=[since, until, since, until],
+        )
         return rows
 
     def search(self, **filters: Any) -> tuple[list[Any], int]:
@@ -1166,6 +1201,109 @@ class SqliteStore:
         ).fetchone()
         return bool(row and row["cancel_requested"])
 
+    # ── 手工待办 ────────────────────────────────────────────────
+
+    def insert_manual_task(self, task: Any) -> int:
+        with transaction(self.conn):
+            cur = self.conn.execute(
+                "INSERT INTO manual_tasks "
+                "(day, title, detail, place, deadline_ts, duration_seconds, "
+                " created_at, deleted) VALUES (?,?,?,?,?,?,?,0)",
+                (
+                    task.day, task.title, task.detail, task.place,
+                    task.deadline_ts, task.duration_seconds,
+                    int(task.created_at or 0),
+                ),
+            )
+        return int(cur.lastrowid)
+
+    def manual_tasks_for_day(self, day: str) -> list[Any]:
+        rows = self.conn.execute(
+            "SELECT task_id, day, title, detail, place, deadline_ts, "
+            "duration_seconds, created_at, deleted "
+            "FROM manual_tasks WHERE day = ? AND deleted = 0 "
+            "ORDER BY created_at, task_id",
+            (day,),
+        ).fetchall()
+        return [_row_to_manual_task(r) for r in rows]
+
+    def soft_delete_manual_task(
+        self, task_id: int, *, actor: str = "", ts: int = 0
+    ) -> bool:
+        with transaction(self.conn):
+            cur = self.conn.execute(
+                "UPDATE manual_tasks SET deleted = 1, deleted_at = ? "
+                "WHERE task_id = ? AND deleted = 0",
+                (int(ts), int(task_id)),
+            )
+        return cur.rowcount > 0
+
+    # ── 收藏 / 移出安排 ────────────────────────────────────────
+
+    def add_favorite(self, item_id: int, day: str, created_at: int = 0) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO favorites (item_id, day, created_at, deleted) "
+                "VALUES (?,?,?,0) "
+                "ON CONFLICT(item_id) DO UPDATE SET "
+                "day = excluded.day, created_at = excluded.created_at, deleted = 0",
+                (int(item_id), str(day), int(created_at)),
+            )
+
+    def remove_favorite(self, item_id: int) -> bool:
+        with transaction(self.conn):
+            cur = self.conn.execute(
+                "UPDATE favorites SET deleted = 1 "
+                "WHERE item_id = ? AND deleted = 0",
+                (int(item_id),),
+            )
+        return cur.rowcount > 0
+
+    def favorites_for_day(self, day: str) -> list[Any]:
+        rows = self.conn.execute(
+            "SELECT item_id, day, created_at FROM favorites "
+            "WHERE day = ? AND deleted = 0 ORDER BY created_at, item_id",
+            (str(day),),
+        ).fetchall()
+        return [
+            {
+                "item_id": int(r["item_id"]),
+                "day": str(r["day"]),
+                "created_at": int(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def favorite_item_ids(self) -> set[int]:
+        rows = self.conn.execute(
+            "SELECT item_id FROM favorites WHERE deleted = 0"
+        ).fetchall()
+        return {int(r["item_id"]) for r in rows}
+
+    def exclude_from_schedule(
+        self, day: str, ref_key: str, created_at: int = 0
+    ) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schedule_exclusions "
+                "(day, ref_key, created_at) VALUES (?,?,?)",
+                (str(day), str(ref_key), int(created_at)),
+            )
+
+    def excluded_for_day(self, day: str) -> set[str]:
+        rows = self.conn.execute(
+            "SELECT ref_key FROM schedule_exclusions WHERE day = ?",
+            (str(day),),
+        ).fetchall()
+        return {str(r["ref_key"]) for r in rows}
+
+    def remove_exclusion(self, day: str, ref_key: str) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "DELETE FROM schedule_exclusions WHERE day = ? AND ref_key = ?",
+                (str(day), str(ref_key)),
+            )
+
     # ── 杂项 ────────────────────────────────────────────────────
 
     def get_kv(self, key: str) -> str | None:
@@ -1181,3 +1319,22 @@ class SqliteStore:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+
+# ── 手工待办 ────────────────────────────────────────────────────────
+
+
+def _row_to_manual_task(row: Any) -> Any:
+    from yechao.domain.manual import ManualTask
+
+    return ManualTask(
+        task_id=int(row["task_id"]),
+        day=str(row["day"]),
+        title=str(row["title"]),
+        detail=row["detail"],
+        place=row["place"],
+        deadline_ts=row["deadline_ts"],
+        duration_seconds=int(row["duration_seconds"]),
+        created_at=int(row["created_at"] or 0),
+        deleted=bool(row["deleted"]),
+    )

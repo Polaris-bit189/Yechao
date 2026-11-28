@@ -145,6 +145,10 @@ MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore
 **它证明的是方言形状对，不是 MySQL 的解析器一定接受这些语句。** 这句话也写在
 `mysql_store.py` 的 docstring 里。
 
+云上已经在**真实** RDS MySQL 8.0 与 DCS Redis 上跑通（`/api/health` 报
+`database.backend=mysql`、`cache.backend=redis`，台账也确实落在 MySQL 里）。
+这两件事证明的东西不同：静态测试管方言形状，云端跑通管「这一套装配真的能用」。
+
 `GET /api/health` 回答三件事 —— 服务 / 库 / 缓存：
 
 - **库挂了 ⇒ 503**：每条路由都要读库，回 200 就是把「坏」说成「健康」
@@ -152,6 +156,70 @@ MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore
   编排层反复重启一个本来就正常的容器 —— 而重启修不好 Redis
 
 `deploy/docker-compose.yml` 的 healthcheck 探的就是它。
+
+### 云端部署的最小步骤
+
+本队的云端演示版（`cn-north-4`）是「ECS + 云数据库」，不是把 SQLite 一起打包：
+
+1. 在控制台开 RDS MySQL 8.0 与 DCS Redis（同一 VPC / 子网，**只走内网**，
+   不开公网）；
+2. 把连接串写进 `.env.cloud`（被 `.gitignore` 的 `.env.*` 挡住，**不提交**）；
+3. 用 auto-deploy 先 `--plan-only` 生成计划，核对后再 apply；本次实际命令、
+   资源 ID、健康检查结果见 `docs/云部署记录.md`；
+4. `curl http://<EIP>/api/health` 必须是 `ok=true`、`degraded=false`，
+   且 `database.backend=mysql`、`cache.backend=redis` —— **只回 200 不够**。
+
+**模型放法 A（本队云端演示版实际使用）**：Ollama 跑在 ECS 主机上，容器的
+`[llm]` 指向 `http://host.docker.internal:11434/v1/chat/completions`。原文不出
+这台机器；CPU 推理慢，云端实测 4b 单批约 2–3 分钟（27b 慢约一个数量级），
+所以演示用的是 `bonsai-2:4b`。
+
+**模型放法 B（`cloud` 二次处理）**：只有**脱敏后的结构化条目**出网，`[cloud]`
+里只有地址与模型名，key 只走 `YECHAO_CLOUD_API_KEY`。**尚未接真实 MaaS**
+（缺地址与模型名），记录里不写「已验证」。
+
+## 移动端与 PWA
+
+手机端以 **375px 为设计基准**（顶部两行导航、44px 触控、安全区），桌面 ≥768px 保持侧栏；
+可安装、可离线读，离线数据会明确标注「缓存于 HH:MM」，写操作失败可见。
+构建、缓存策略、离线范围与验收命令见 [docs/移动端与PWA.md](docs/移动端与PWA.md)。
+
+## 个性化推荐
+
+推荐组件读取已有的脱敏条目与读者行为，给出可解释的排序与日报「今日先看」
+（最多 3 条）。它**不取数、不改条目、不写日报正文**。
+
+- 新增路由：`GET /api/recommendations`、`/api/preference/signals*`、
+  `/api/preference/profile|settings|control|consent|rebuild|reset|export|import|privacy|metrics`。
+- 设置：`config/preference.toml`（用户可读可改；文件不存在时显示「当前使用内置默认设置」）。
+- 画像与信号：主库新增 `preference_*` 表；旧库升级是幂等新增，没有信号即冷启动。
+- **默认零出网**：`model_analysis=false`；只有显式允许且配置了
+  `config/settings.toml` 的 `[preference_model]` 才会调用模型，且只发
+  已脱敏的标题 / 详情 / 类目 / 时间 / 地点类别。
+- 在线验收：`python -m pytest tests/domain/test_preference*.py tests/interfaces/test_preference_api.py tests/contracts/test_layering.py -q`。
+- 性能目标（P95 300ms、全量重建 60s）是验收目标，**不是本机实测值**；
+  真实 MySQL、真实模型端点与真机宽度仍需在沙箱外复验。
+
+## 待做栏、课表与路线
+
+日报首屏右栏（手机上是顶部）的「今天要做」列出当天 `todo` / `attend` 条目、导入的课表，
+并可手工添加待办（标题 / 预计时长 / 截止 / 地点）。
+
+- **课表导入**：`python -m yechao courses import 课表.ics`（也支持 `.csv` / `.xlsx`），
+  或网页上点「导入课表」。导入是**整份替换**，先解析全部成功再写
+  `config/courses.toml`；`.ics` 的每周重复在导入时展开。
+- **手工待办**：填标题和「预计要做多久」，可选截止与地点；路线会按这个时长排进空档。
+- **收藏**：信息流或今日待做条目上的星标会把已有条目加入当天安排；收藏落在条目自己的行动日，没有时间则落在收藏当天。
+- **移出安排**：路线结果每条都能「移出」；移出后当天重排不再回来，源条目本身不删。
+- **路线**：点「规划路线」先出**预览**（零出网），列出将要发送的脱敏地点；
+  点「确认并规划」后才请求地图。默认 OSM（Nominatim 地理编码 + OSRM 行程矩阵），
+  配置见 `config/settings.toml` 的 `[map]`。
+- **出网边界**：只发**脱敏后的地点文字**与**坐标**；标题、详情、人物、群名、
+  原因不出网，时间与紧急度只在本机参与排序。地图失败回 424 并显示原因，
+  **不退回直线距离编一条路线**。
+- 验收：`python -m pytest tests -q`、`cd web && npm test && npm run build`、
+  `node tools/verify.mjs`。
+- 模块/表结构/API/算法细节：见 [docs/待做栏与路线-技术设计.md](docs/待做栏与路线-技术设计.md)。
 
 ## 架构
 
@@ -304,6 +372,7 @@ python -m yechao metrics
 - **隐私边界证明的是「出网文本不含已知名单里的姓名」**，不是「不含任何姓名」。姓名脱敏是对配置中已知昵称（及其剥出的人名本体）做精确子串替换；模型若自己补出一个不在名单上的名字，这条替换拦不住。这是已知边界，不应当被简化成「无隐私风险」。同理，隐私页的 `clean` 只表示审计记录里没有命中，不等于「没有隐私风险」。
 - **模型挂了，日报不会空。** 模型调用失败、输出解析不出、回连不上的行被丢弃时，每条条目都有机械行兜底（`标题 · 地点 · 群名`）。CLI 会明确打印「模型这次没跑成」和「上面那条是用机械行兜底的」，日报统计里也会写「以下为机械整理」——「今天没有日报」与「今天模型没跑成」是两句不同的话。
 - **`demo` 重跑什么都不覆盖。** 已存在的 `groups.toml` / `categories.toml` 保留不动；库里的消息按 `msg_id` 幂等写入，已有条目、软删状态与人工编辑一条都不动。想要干净重来，用 `python -m yechao demo --fresh`（这是**唯一**会删库的路径，且只删这个库）。
+- **路线规划是显式的外网例外。** 只有你点「确认并规划」之后，OpenStreetMap 才会收到脱敏后的地点文字与坐标；坐标本身也是位置信息。没确认就不会出网，地图请求同样记审计。
 
 ## 许可证
 

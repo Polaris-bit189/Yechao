@@ -89,6 +89,68 @@ class NotFound(YechaoError):
     default_message = "找不到"
 
 
+# ── 个性化偏好 ──────────────────────────────────────────────────────
+
+
+class PreferenceValidationError(ValidationError):
+    """偏好输入或配置不合法。
+
+    ※ 带 `field` 与 `allowed_range`：界面要把“哪一格错了、合法范围是什么”
+    直接显示出来，而不是让用户自己猜。
+    """
+
+    default_message = "偏好设置不合法"
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        field: str = "",
+        allowed_range: str = "",
+        **context: Any,
+    ):
+        super().__init__(message, field=field, **context)
+        self.allowed_range = allowed_range
+
+
+class ConsentRequired(Exception):
+    """未接受当前版本的偏好隐私协议。入口层翻译成 403。"""
+
+    default_message = "需先同意隐私协议"
+
+    def __init__(self, message: str | None = None):
+        super().__init__(message or self.default_message)
+
+
+class PersonalizationOff(Exception):
+    """个性化已关闭或处于暂停期。入口层翻译成 403。"""
+
+    default_message = "个性化未开启"
+
+    def __init__(self, message: str | None = None, reason_code: str = "disabled"):
+        super().__init__(message or self.default_message)
+        self.reason_code = reason_code
+
+
+class RebuildBusy(Exception):
+    """已有画像分析在进行。入口层翻译成 409。"""
+
+    default_message = "上一次偏好分析仍在进行，请稍候"
+
+    def __init__(self, message: str | None = None):
+        super().__init__(message or self.default_message)
+
+
+class RateLimited(Exception):
+    """操作过于频繁。入口层翻译成 429。"""
+
+    default_message = "请稍后再试"
+
+    def __init__(self, message: str | None = None, *, retry_after: int):
+        super().__init__(message or self.default_message)
+        self.retry_after = max(0, int(retry_after))
+
+
 # ── 数据源 ──────────────────────────────────────────────────────────
 
 
@@ -160,6 +222,29 @@ class ModelOutputInvalid(ModelError):
     """模型返回了，但内容不合法（不是 JSON / 缺字段 / 摘录对不上源文）。"""
 
     default_message = "模型输出不合法"
+
+
+# ── 地图 ────────────────────────────────────────────────────────────
+
+
+class MapError(YechaoError):
+    """外部地图服务不可用或返回了无法理解的形状。
+
+    ※ 它与「没有路线」不是一回事：没有路线是一个**结果**，地图服务挂了
+    是一个**失败**。后者必须让用户看到，不能退化成直线距离编一条路线。
+    """
+
+    default_message = "地图服务不可用"
+    retryable = False
+
+
+class StalePlan(YechaoError):
+    """确认之后日程/课表/地点变了，之前预览的内容不再是用户确认的那一份。
+
+    ※ 入口层翻译成 409。不重新算一遍就出网，等于让用户确认了 A 却发了 B。
+    """
+
+    default_message = "日程变了，请重新预览路线"
 
 
 # ── 存储 ────────────────────────────────────────────────────────────
@@ -369,13 +454,16 @@ class FailureLedger:
         """
         if len(reason) > REASON_MAX_CHARS:
             raise LedgerEntryTooLong(
-                f"kind={kind} 的 reason 有 {len(reason)} 字"
-                f"（上限 {REASON_MAX_CHARS}）"
+                f"kind={kind} 的 reason 有 {len(reason)} 字（上限 {REASON_MAX_CHARS}）"
             )
         self._entries.append(
             LedgerEntry(
-                kind=kind, msg_id=msg_id, group_id=group_id,
-                batch_no=batch_no, item_id=item_id, reason=reason,
+                kind=kind,
+                msg_id=msg_id,
+                group_id=group_id,
+                batch_no=batch_no,
+                item_id=item_id,
+                reason=reason,
             )
         )
 

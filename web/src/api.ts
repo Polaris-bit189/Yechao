@@ -5,6 +5,8 @@
  * 本仓库自己的后端代码，不是别处。
  */
 
+import { noteCacheHit, noteOffline, noteOnline } from './pwa/offline'
+
 export interface Item {
   item_id: number
   /** 类目 slug。判据是「这条消息**要读者做什么**」—— 见后端 categories.py。 */
@@ -225,6 +227,21 @@ export interface PrivacyDirty {
   sha256: string
 }
 
+export interface PrivacyPreference {
+  profile_version: number
+  signal_count: number
+  last_analysis_at: number | null
+  last_egress_at: number | null
+  egress_surfaces: Record<string, number>
+  egress_field_classes: string[]
+  egress_chars: number
+  names_were_checked: boolean
+  model_analysis: boolean
+  storage_scope: string
+  has_records: boolean
+  records_hint: string | null
+}
+
 export interface PrivacyResponse {
   records: number
   files: number
@@ -240,6 +257,7 @@ export interface PrivacyResponse {
   clean: boolean
   dirty: PrivacyDirty[]
   hint: string | null
+  preference?: PrivacyPreference
 }
 
 export interface ItemQuery {
@@ -255,10 +273,14 @@ export interface ItemQuery {
 
 export class ApiError extends Error {
   readonly status: number
-  constructor(message: string, status: number) {
+  readonly field?: string
+  readonly allowedRange?: string
+  constructor(message: string, status: number, field?: string, allowedRange?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.field = field
+    this.allowedRange = allowedRange
   }
 }
 
@@ -290,21 +312,40 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(url, init)
   } catch {
+    noteOffline()
     setAlive(false)
     throw new ApiError('请求没能发出去，检查服务是否在运行', 0)
+  }
+
+  // SW 的离线约定：503 + X-Yechao-Offline 表示「没网且没有缓存」；
+  // X-Yechao-Cache: hit 表示这次读的是缓存，并带缓存时间（秒）。
+  if (res.headers.get('X-Yechao-Offline') === '1') noteOffline()
+  else if (navigator.onLine) noteOnline()
+
+  if (res.headers.get('X-Yechao-Cache') === 'hit') {
+    const at = Number(res.headers.get('X-Yechao-Cached-At'))
+    if (Number.isFinite(at)) noteCacheHit(at)
   }
 
   setAlive(res.status < 500)
 
   if (!res.ok) {
     let text = `HTTP ${res.status}`
+    let field: string | undefined
+    let allowedRange: string | undefined
     try {
-      const body = (await res.json()) as { detail?: unknown }
+      const body = (await res.json()) as {
+        detail?: unknown
+        field?: unknown
+        allowed_range?: unknown
+      }
       if (typeof body.detail === 'string') text = body.detail
+      if (typeof body.field === 'string') field = body.field
+      if (typeof body.allowed_range === 'string') allowedRange = body.allowed_range
     } catch {
       // 后端没按 JSON 回错误，用状态码。
     }
-    throw new ApiError(text, res.status)
+    throw new ApiError(text, res.status, field, allowedRange)
   }
 
   // 204 没有响应体，解析会抛。
@@ -456,3 +497,354 @@ export const getConsent = () => get<ConsentState>('/api/consent')
  */
 export const acceptConsent = (version: string, note = '') =>
   send<ConsentState>('/api/consent', 'POST', { version, note })
+
+// ── 待做栏与课表 ────────────────────────────────────────────────────
+
+export interface Course {
+  label: string
+  start: number
+  end: number
+  place: string | null
+}
+
+export interface TodayEntry {
+  item: Item
+  /** 决定它落在这一天的那一个时刻。 */
+  action_ts: number
+  /** `start` = 开始时刻；`deadline` = 截止日。 */
+  action: 'start' | 'deadline'
+}
+
+export interface TodayPage {
+  day: string
+  window: { since: number; until: number }
+  entries: TodayEntry[]
+  courses: Course[]
+  /** 非空 = 课表还没导入或读不出来。不要把它读成「今天没课」。 */
+  courses_error: string | null
+  manual_tasks: ManualTask[]
+  favorites: Item[]
+  duplicates: Record<string, number>
+  conflicts: Conflict[]
+  course_conflicts: Array<Conflict | { error: string }>
+}
+
+export interface ManualTask {
+  task_id: number
+  day: string
+  title: string
+  detail: string | null
+  place: string | null
+  deadline_ts: number | null
+  /** 用户填的「要做多久」。路线排期必须尊重它。 */
+  duration_minutes: number
+  created_at: number
+}
+
+export const createManualTask = (payload: {
+  title: string
+  duration_minutes: number
+  place?: string
+  detail?: string
+  deadline_ts?: number | null
+  day?: string
+}) => send<ManualTask>('/api/manual-tasks', 'POST', payload)
+
+export const deleteManualTask = (taskId: number) =>
+  send<{ deleted: boolean }>(`/api/manual-tasks/${taskId}`, 'DELETE')
+
+export const getFavorites = () =>
+  get<{ item_ids: number[] }>('/api/favorites')
+
+export const addFavorite = (itemId: number) =>
+  send<{ item_id: number; day: string }>('/api/favorites', 'POST', {
+    item_id: itemId,
+  })
+
+export const removeFavorite = (itemId: number) =>
+  send<{ removed: boolean }>(`/api/favorites/${itemId}`, 'DELETE')
+
+export const excludeSchedule = (day: string, key: string) =>
+  send<{ excluded: boolean; key: string }>('/api/schedule/exclude', 'POST', {
+    day,
+    key,
+  })
+
+export interface CourseImportResponse {
+  applied: boolean
+  format: string
+  count: number
+  courses: Course[]
+  warnings: string[]
+  duplicates_removed: number
+}
+
+export const getToday = (day?: string) =>
+  get<TodayPage>(`/api/today${day ? `?day=${encodeURIComponent(day)}` : ''}`)
+
+export const importCourses = (payload: {
+  format?: string
+  filename?: string
+  content?: string
+  content_base64?: string
+  apply: boolean
+}) => send<CourseImportResponse>('/api/courses/import', 'POST', payload)
+
+// ── 路线 ────────────────────────────────────────────────────────────
+
+export interface RouteCounts {
+  fixed: number
+  flexible: number
+  without_place: number
+}
+
+export interface RoutePreview {
+  day: string
+  ready: boolean
+  needs_confirmation: boolean
+  provider: string
+  fingerprint: string
+  outbound_queries: string[]
+  counts: RouteCounts
+  estimate: { geocode_requests: number; matrix_requests: number }
+  blocked: string[]
+  blocked_text: string[]
+  warnings: string[]
+  outbound_fields: string[]
+  local_only_fields: string[]
+  never_sent_fields: string[]
+}
+
+export interface RouteStop {
+  key: string
+  kind: 'course' | 'attend' | 'todo' | 'manual'
+  label: string
+  place: string | null
+  start: number
+  end: number
+  fixed: boolean
+  deadline: number | null
+  urgency: string
+  travel_seconds: number
+  travel_meters: number
+}
+
+export interface RouteUnplaced {
+  key: string
+  label: string
+  reason: string
+  detail: string
+}
+
+export interface RoutePlanResponse {
+  day: string
+  provider: string
+  status: 'ok' | 'partial' | 'blocked'
+  stops: RouteStop[]
+  unplaced: RouteUnplaced[]
+  warnings: string[]
+  notice?: string
+  blocked?: string[]
+  blocked_text?: string[]
+  summary: {
+    scheduled: number
+    unplaced: number
+    travel_seconds: number
+    travel_meters: number
+    cached: number
+    matrix_called: boolean
+  }
+}
+
+/** 先预览（confirm=false），再确认（confirm=true + fingerprint）。 */
+export const planRoute = (payload: {
+  day?: string
+  confirm: boolean
+  fingerprint?: string
+}) => send<RoutePreview | RoutePlanResponse>('/api/routes/plan', 'POST', payload)
+// ── 个性化偏好 ──────────────────────────────────────────────────────
+
+export interface ReasonDimension {
+  type: string
+  label: string
+  band: string
+  evidence_count: number
+  last_evidence_at: number
+}
+
+export interface RecommendReason {
+  code: string
+  text: string
+  dimensions: ReasonDimension[]
+}
+
+export interface RecommendItem {
+  item_id: number
+  rank: number
+  match_band: 'strong' | 'weak' | 'neutral' | 'exploration'
+  exploration: boolean
+  exploration_dimension: string | null
+  overdue: boolean
+  profile_version: number
+  title: string
+  kind: string
+  kind_label: string
+  deadline_ts: number | null
+  reasons: RecommendReason[]
+}
+
+export interface RecommendationsResponse {
+  generated_at: number
+  profile_version: number
+  status: string
+  personalized: boolean
+  cold_start: boolean
+  degraded: boolean
+  degrade_code: string | null
+  model_used: boolean
+  no_change: boolean
+  empty_reason: string | null
+  diversity_relaxed: boolean
+  truncated: boolean
+  candidate_total: number
+  candidate_considered: number
+  requested: number
+  returned: number
+  cached_at: number | null
+  reason_text: string | null
+  items: RecommendItem[]
+}
+
+export interface PreferenceSettings {
+  enabled: boolean
+  exploration_ratio: number
+  block_days: number
+  candidate_window_days: number
+  page_size: number
+  paused_until: number
+  accepted_privacy_version: string
+  model_analysis: boolean
+  model_endpoint_class: string
+  model_confirmed_at: number | null
+  source: string
+}
+
+export interface PreferenceSettingsResponse {
+  settings: PreferenceSettings
+  source: string
+  defaults_notice: string | null
+}
+
+export interface PreferenceDimension {
+  type: string
+  label: string
+  band: string
+  confidence: string
+  learning_count: number
+  explicit_count: number
+  last_evidence_at: number
+  manual_override: string | null
+}
+
+export interface PreferenceProfileResponse {
+  profile_version: number
+  generated_at: number
+  status: string
+  signal_count: number
+  decay_half_life_days: number
+  used_model: boolean
+  model_endpoint_class: string | null
+  model_failure_code: string | null
+  dimensions: PreferenceDimension[]
+  status_text: string
+  defaults_notice: string | null
+}
+
+export interface PreferenceSignalPayload {
+  client_event_id: string
+  item_id: number
+  signal_type: string
+  occurred_at?: number
+  source_surface?: string
+  reason_code?: string
+  old_kind?: string
+  new_kind?: string
+  duration_ms?: number
+  terms?: string[]
+}
+
+export interface PreferenceSignalReceipt {
+  recorded: boolean
+  deduped: boolean
+  signal_id: string
+  revocable: boolean
+  item_state: {
+    read: boolean
+    snoozed_until: number | null
+    blocked_until: number | null
+  } | null
+}
+
+export const getRecommendations = (params?: {
+  limit?: number
+  window_days?: number
+  refresh?: boolean
+}) => {
+  const sp = new URLSearchParams()
+  if (params?.limit !== undefined) sp.set('limit', String(params.limit))
+  if (params?.window_days !== undefined) sp.set('window_days', String(params.window_days))
+  if (params?.refresh) sp.set('refresh', '1')
+  const tail = sp.toString()
+  return get<RecommendationsResponse>(`/api/recommendations${tail ? `?${tail}` : ''}`)
+}
+
+export const postPreferenceSignal = (payload: PreferenceSignalPayload) =>
+  send<PreferenceSignalReceipt>('/api/preference/signals', 'POST', payload)
+
+export const revokePreferenceSignal = (signalId: string) =>
+  send<{ revoked: boolean; already_revoked: boolean; signal_id: string }>(
+    `/api/preference/signals/${encodeURIComponent(signalId)}/revoke`,
+    'POST',
+  )
+
+export const getPreferenceProfile = () =>
+  get<PreferenceProfileResponse>('/api/preference/profile')
+
+export const getPreferenceSettings = () =>
+  get<PreferenceSettingsResponse>('/api/preference/settings')
+
+export const putPreferenceSettings = (settings: Partial<PreferenceSettings>) =>
+  send<PreferenceSettingsResponse>('/api/preference/settings', 'PUT', settings)
+
+export const postPreferenceControl = (payload: {
+  action: 'pause' | 'resume' | 'disable' | 'enable'
+  days?: number
+  confirm?: string
+}) => send<Record<string, unknown>>('/api/preference/control', 'POST', payload)
+
+export const postPreferenceConsent = (version: string, note = '') =>
+  send<{ recorded: boolean; version: string; accepted_at: number }>(
+    '/api/preference/consent',
+    'POST',
+    { version, note },
+  )
+
+export const postPreferenceRebuild = () =>
+  send<{ job_id: string; profile_version: number }>('/api/preference/rebuild', 'POST', {
+    mode: 'full',
+  })
+
+export const postPreferenceReset = () =>
+  send<{ cleared: boolean; cleared_at: number; removed: Record<string, number> }>(
+    '/api/preference/reset',
+    'POST',
+    { confirm: '清空画像' },
+  )
+
+export const getPreferenceExport = () => get<Record<string, unknown>>('/api/preference/export')
+
+export const postPreferenceImport = (payload: Record<string, unknown>) =>
+  send<{ applied: boolean; warnings: string[] }>('/api/preference/import', 'POST', payload)
+
+export const getPreferenceMetrics = () =>
+  get<Record<string, unknown>>('/api/preference/metrics')

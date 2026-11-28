@@ -419,6 +419,67 @@ def test_enable_thinking_三态(client) -> None:
         assert again["base_url"] == "http://x/v1"
 
 
+def test_配置里改_max_tokens_会生效_且抽取真的用它() -> None:
+    """`[llm] max_tokens` 必须从「配置文件」一路走到「请求体」。
+
+    ## 为什么这条值得一个测试
+
+    实测过的失败（2026-11-20）：本机 Ollama 的 `num_ctx` 是 4096，而代码里
+    写死 `max_tokens=32768`。请求超出上下文，模型在边界被截断，
+    `finish_reason=length`，**每一个批次都失败** —— 而账里记的只是
+    `ModelTruncated`，看不出「你该配小一点」。
+
+    修法不是把常量改小（大上下文端点吃亏），而是让它**可配**。
+    这条测试钉住：写在配置里的值被读到；消费侧读的是配置不是常量。
+    """
+    from pathlib import Path
+
+    from yechao.domain.config_models import LlmConfig
+
+    # ① 默认值就是那个常量 —— 「不配」的行为与改动前逐字相同
+    assert LlmConfig().max_tokens == 32768
+
+    here = Path(__file__).resolve().parents[2]
+
+    # ② 读侧：两段设置都要从配置里读
+    store_src = (here / "yechao" / "infrastructure" / "config" / "toml_store.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'max_tokens=self._read_max_tokens(raw, section="llm")' in store_src, (
+        "llm() 没有从配置里读 max_tokens"
+    )
+    assert 'max_tokens=self._read_max_tokens(raw, section="cloud")' in store_src, (
+        "cloud() 没有从配置里读 max_tokens"
+    )
+
+    # ③ 消费侧：bootstrap 的 EXTRACT_MAX_TOKENS 读的是配置，不是常量
+    boot_src = (here / "yechao" / "bootstrap.py").read_text(encoding="utf-8")
+    assert 'getattr(llm, "max_tokens"' in boot_src, (
+        "EXTRACT_MAX_TOKENS 仍然写死在常量上 —— 配置不会生效"
+    )
+
+
+def test_max_tokens_写错要报错而不是静默回落(tmp_path) -> None:
+    """负数 / 非整数 / 0 ⇒ `ConfigError`。
+
+    静默回落的症状：用户以为自己配了 4096，实际跑的是 32768，
+    然后整批整批地撞截断，而配置页看起来完全正常。
+    """
+    import pytest
+
+    from yechao.domain.errors import ConfigError
+    from yechao.infrastructure.config.toml_store import TomlConfigStore
+
+    for bad in (
+        '[llm]' + chr(10) + 'max_tokens = -1' + chr(10),
+        '[llm]' + chr(10) + 'max_tokens = "abc"' + chr(10),
+        '[llm]' + chr(10) + 'max_tokens = 0' + chr(10),
+    ):
+        (tmp_path / "settings.toml").write_text(bad, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            TomlConfigStore(tmp_path).llm()
+
+
 # ── 隐私 ────────────────────────────────────────────────────────────
 
 
@@ -427,6 +488,10 @@ PRIVACY_FIELDS = {
     "known_name_hits", "names_checked", "names_were_checked",
     "num_hits", "name_placeholders", "num_placeholders",
     "clean", "dirty", "hint",
+    # 偏好画像组件的隐私摘要；由另一条线加进 `/api/privacy`，前端类型里是
+    # `preference?: PrivacyPreference`。这里必须一起更新，否则契约测试会把
+    # 「后端多给了一段」读成字段漂移。
+    "preference",
 }
 
 
@@ -617,3 +682,72 @@ def test_未接线的功能返回_501(client) -> None:
 
     print("NotWired 的默认文案：", str(NotWired()))
     assert str(NotWired())
+
+
+# ── /api/today 与课表导入 ───────────────────────────────────────────
+
+
+def test_今日端点只列行动条目并区分课表缺失(client) -> None:
+    """`/api/today` 的窗口按 `start_ts` **或** `deadline_ts` 取。
+
+    ※ 这里种的两条：一条 todo 有截止日，一条普通条目没有 ——
+    后者不能出现在待做栏。课表文件不存在时 `courses_error` 必须非空，
+    不能把「还没导入」说成「今天没课」。
+    """
+    from yechao.domain.days import Clock
+
+    day = Clock().day_of(1793700000)
+    st, body = client.get(f"/api/today?day={day}")
+    assert st == 200
+    assert body["day"] == day
+    assert set(body) >= {
+        "day", "window", "entries", "courses", "courses_error",
+        "duplicates", "conflicts", "course_conflicts",
+    }
+    titles = [e["item"]["title"] for e in body["entries"]]
+    assert "交材料" in titles
+    assert "普通条目" not in titles
+    assert body["entries"][0]["action"] == "deadline"
+    assert body["courses_error"]
+
+
+def test_课表导入_预览不写_确认才写(client) -> None:
+    csv = "label,date,start,end,place\n高等数学,2026-11-04,08:00,09:00,教三\n"
+
+    st, preview = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": csv, "apply": False},
+    )
+    assert st == 200
+    assert preview["applied"] is False
+    assert preview["count"] == 1
+    # 预览不写盘：今天仍然没有课表
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses"] == []
+    assert today["courses_error"]
+
+    st, applied = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": csv, "apply": True},
+    )
+    assert st == 200
+    assert applied["applied"] is True
+    assert applied["count"] == 1
+
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses_error"] is None
+    assert [c["label"] for c in today["courses"]] == ["高等数学"]
+    assert today["courses"][0]["place"] == "教三"
+
+
+def test_课表导入_坏文件_400_且不落盘(client) -> None:
+    bad = "label,date\n高数,2026-11-04\n"
+    st, body = client.post(
+        "/api/courses/import",
+        {"format": "csv", "content": bad, "apply": True},
+    )
+    assert st == 400
+    assert "表头" in body["detail"]
+    _, today = client.get("/api/today?day=2026-11-04")
+    assert today["courses"] == []
+    assert today["courses_error"]

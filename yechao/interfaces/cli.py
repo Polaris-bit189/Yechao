@@ -55,6 +55,7 @@ COMMANDS = (
     "cloud",
     "ledger",
     "consent",
+    "courses",
 )
 
 #: 默认端口。
@@ -80,6 +81,7 @@ USAGE = """\
   python -m yechao metrics    端到端指标（对合成语料的真值）
   python -m yechao doctor     自检：环境、配置、库、模型端点
   python -m yechao consent    第三方账号授权协议（看正文、看状态、接受）
+  python -m yechao courses    课表（看状态、导入 .ics/.csv/.xlsx）
 
 通用选项：
   --data-dir DIR    数据目录（默认 data/）
@@ -94,6 +96,8 @@ USAGE = """\
   --msg MSG_ID      ledger 专用：只看这一条消息的账（为什么没进条目）
   --limit N         refine 专用：最多跑几批（默认 200）；ledger 专用：列几次（默认 10）
   --since-days N    refine 专用：只看最近 N 天（默认全看）
+  --date YYYY-MM-DD digest 专用：生成这一天的日报（默认取库里最新条目那天）
+  --days N          digest 专用：从基准日起往前回溯 N 天（默认 3）
   --rejudge         refine 专用：**不跳过**账里已经判完的消息，重新判一遍。
                     改了预筛规则（群 tier、动作词）之后用它 —— 否则旧消息不会被重判
 """
@@ -146,7 +150,7 @@ def _fail(msg: str) -> None:
 #:
 #: ※ 白名单而不是「全都收」：解析器收宽了，`python -m yechao demo adta`
 #: 就会被静默放过 —— 而那是一个拼错的开关，下一步是「去改命令行」。
-_TAKES_POSITIONAL = frozenset({"consent"})
+_TAKES_POSITIONAL = frozenset({"consent", "courses"})
 
 
 class Args:
@@ -168,6 +172,11 @@ class Args:
         #: 容器里必须显式给 0.0.0.0 —— 见 `_cmd_serve` 那段注释。
         self.host: str | None = None
         self.limit: int | None = None
+        #: `digest --date YYYY-MM-DD`：指定生成哪一天的日报。
+        #: 不给就用**库里最新条目那一天**（旧实现硬编码合成语料最后一天）。
+        self.date: str | None = None
+        #: `digest --days N`：从基准日往前回溯几天（默认 3）。
+        self.digest_days: int | None = None
         self.dry_run: bool = False
         self.fresh: bool = False
         #: `refine --rejudge`：**不跳过**账里已经判完的消息。
@@ -236,6 +245,7 @@ class Args:
             if a in (
                 "--data-dir", "--config-dir", "--db", "--port", "--limit",
                 "--run", "--msg", "--host", "--since-days",
+                "--date", "--days",
             ):
                 if i + 1 >= len(args):
                     self.unknown.append(a)
@@ -282,6 +292,19 @@ class Args:
                         self.unknown.append(a)
                         break
                     self.since_days = v
+                elif a == "--days":
+                    # 与 `--since-days` 同一条纪律：先校验再赋值。
+                    try:
+                        v = int(val)
+                    except ValueError:
+                        self.unknown.append(a)
+                        break
+                    if v <= 0:
+                        self.unknown.append(a)
+                        break
+                    self.digest_days = v
+                elif a == "--date":
+                    self.date = val
                 i += 2
                 continue
             if not a.startswith("-"):
@@ -480,7 +503,42 @@ def _cmd_demo(args: Args) -> int:
             ])
             wrote.append(CONFIG_FILENAMES["groups"])
         else:
-            _warn(f"{CONFIG_FILENAMES['groups']} 已存在，保留不动（那是你的配置）")
+            # ※ 已存在的配置**不覆盖** —— 那是用户的。但「成员名单是空的」
+            # 不是一种配置，是**没配**：姓名脱敏靠这份名单，名单为空时
+            # `names_checked=0`，而隐私页会把那个 0 读成「查了、没漏」。
+            #
+            # 实测：容器里 `config/groups.toml` 是从 `config.example` 落的
+            # （四个群都在、members 全是空），`demo` 因为文件存在而跳过，
+            # 于是云端 dry-run 报「比对过 0 个」。这正是「看起来在保护、
+            # 其实没保护」。
+            #
+            # ⇒ 只补**空**的，且只在群名与合成语料一致时补。用户改过的
+            # 名字、别的群、非空的名单，一律不碰。
+            synth = {g.id: g for g in GROUPS if g.nicknames}
+            current = app_for_write.config.groups()
+            filled: list[int] = []
+            merged: list[GroupConfig] = []
+            for g in current:
+                s = synth.get(g.id)
+                if not g.members and s is not None and g.name == s.name:
+                    g = GroupConfig(
+                        id=g.id,
+                        name=g.name,
+                        tier=g.tier,
+                        enabled=g.enabled,
+                        members=tuple(s.nicknames),
+                    )
+                    filled.append(g.id)
+                merged.append(g)
+            if filled:
+                app_for_write.config.set_groups(merged)
+                wrote.append(CONFIG_FILENAMES["groups"])
+                _ok(
+                    f"{CONFIG_FILENAMES['groups']} 已存在；为 {len(filled)} 个"
+                    f"空成员名单补上了合成语料的昵称（姓名脱敏需要）"
+                )
+            else:
+                _warn(f"{CONFIG_FILENAMES['groups']} 已存在，保留不动（那是你的配置）")
 
         if not cats_file.exists():
             st.ensure_dirs()
@@ -789,8 +847,44 @@ def _ledger_label(kind: str) -> str:
     }.get(kind, kind)
 
 
+def _latest_item_day(app: Any) -> str | None:
+    """库里**最新一条条目**落在哪一天。空库返回 `None`。
+
+    ## 为什么是「库里的最新条目」而不是「今天」
+
+    这个产品的日报是「有哪些事要办」。用户导入真实通知后，最新条目可能
+    是上周五截止的报名 —— **今天没有条目是正常的**。用「今天」会得到
+    一份空日报，而那看起来像功能坏了。
+
+    用「库里的最新」既不给空日报，也不会像原来那样**硬编码合成语料的
+    日期**（原实现永远取 `CORPUS` 最后一天，导入真实数据后完全错位）。
+    """
+    items = app.store.all_items()
+    if not items:
+        return None
+    # 条目的「行动日」是 `event_ts`（没有就用建条目的时间）
+    days = [app.clock.day_of(i.event_ts or i.created_at) for i in items]
+    return max(days)
+
+
 def _cmd_digest(args: Args) -> int:
-    """生成日报。"""
+    """生成日报。
+
+    ## 日期怎么定（这是修过的，旧行为有缺陷）
+
+    旧实现**硬编码合成语料的最后一天**，理由是「demo 隔天跑也能看到日报」。
+    但它对真实数据是错的：用户导入自己的通知后跑 `digest`，生成的是一份
+    日期完全不对的日报，而界面上看起来一切正常。
+
+    现在的判据：
+      · `--date YYYY-MM-DD` ⇒ 就用这一天
+      · 不给 ⇒ **库里最新条目那一天**（空库 ⇒ 回落到今天）
+      · `--days N` ⇒ 从那天往前回溯 N 天（默认 3）
+
+    每次都会把「实际处理的日期」打印出来 —— 日期错了要一眼看得见。
+    """
+    from datetime import date as _date
+
     from yechao.application import digest as digest_uc
     from yechao.bootstrap import make_app_or_explain
 
@@ -798,17 +892,34 @@ def _cmd_digest(args: Args) -> int:
     app = make_app_or_explain(settings=st)
 
     _say("夜抄 · 生成日报")
-    # ※ 默认生成**语料最后一天**的日报，不是「今天」。
-    # 理由：合成语料的时间是固定的（2026-10-18 起），而「今天」会随运行时刻
-    # 漂移 —— 那样跑 demo 的人在第二天就看不到日报了，
-    # 而症状是「日报页是空的」，看起来像功能坏了。
-    from yechao.domain.synth import CORPUS
 
-    day = app.clock.day_of(max(c.msg.ts for c in CORPUS))
+    # ── 定日期 ──
+    if args.date:
+        raw = args.date.strip()
+        try:
+            _date.fromisoformat(raw)
+        except ValueError:
+            _fail(f"--date 不是 YYYY-MM-DD：{raw!r}")
+            app.close()
+            return 2
+        anchor, anchor_why = raw, "由 --date 指定"
+    else:
+        latest = _latest_item_day(app)
+        if latest is None:
+            anchor = app.clock.day_of(app.clock.now())
+            anchor_why = "库里没有条目，用今天"
+        else:
+            anchor, anchor_why = latest, "库里最新条目那一天"
+
+    days = max(1, int(args.digest_days or 3))
+    _say(f"  基准 {anchor}（{anchor_why}）")
+    _say(f"  范围 这一天起往前 {days} 天")
+    _say()
+
     count = 0
-    for offset in range(0, 3):
+    for offset in range(days):
         d = app.clock.day_of(
-            max(c.msg.ts for c in CORPUS) - offset * 86400
+            app.clock.range_of_day(anchor)[0] - offset * 86400
         )
         # ※ 云端摘要存在审计归档旁边（`data/cloud-lines.json`）。
         # 不放进主库的理由：它是**中间产物**，重跑一次 cloud 就会换掉；
@@ -839,7 +950,7 @@ def _cmd_digest(args: Args) -> int:
         _warn("没有生成任何日报 —— 先跑 `python -m yechao refine`")
         app.close()
         return 1
-    # ※ 报了**最后一次**的 run_id（这个循环最多跑 3 天，一天一轮）。
+    # ※ 报了**最后一次**的 run_id（这个循环最多跑 N 天，一天一轮）。
     _ledger_hint(st, outcome.run_id)
     _say()
     _say("下一步：python -m yechao serve")
@@ -895,7 +1006,12 @@ def _cmd_cloud(args: Args) -> int:
         import json as _json
 
         _say(f"【试运行】以下是将要发往云端的**全部内容**（{len(payload)} 条）：")
-        _say(_json.dumps(payload, ensure_ascii=False, indent=2)[:3000])
+        # ※ **不截断。** 原来这里是 `[:3000]`，而 21 条真实条目的 JSON 就有
+        # 3164 字 —— 于是「全部内容」这四个字是假的：尾巴被切掉，而且没有
+        # 任何截断提示。人拿着这份输出做出网边界核对时，会以为看完了。
+        #
+        # 这一路的用途就是「发之前肉眼核一遍」，所以宁可长，也要完整。
+        _say(_json.dumps(payload, ensure_ascii=False, indent=2))
         _say()
         # ※ 这一句是**这一路的核心证据**：它把「比对了几个名字」写出来。
         # 只写「已脱敏」是承诺；写出数字才是可证伪的。
@@ -1621,7 +1737,10 @@ def _cmd_serve(args: Args) -> int:
     app_obj = make_app_or_explain(settings=st, readonly=False)
 
     port, why = _pick_port(args.port or DEFAULT_PORT)
-    api = create_app(app_obj)
+    host = args.host or "127.0.0.1"
+    # ※ `bind_host` 决定鉴权：绑回环不校验，绑其它必须配令牌。
+    #   在这里传而不是让 api 层自己猜 —— 这是唯一知道「绑在哪」的地方。
+    api = create_app(app_obj, bind_host=host)
 
     _say("夜抄 · 网页")
     if why:
@@ -1680,6 +1799,79 @@ def _corpus_messages() -> tuple[Any, ...]:
     return messages()
 
 
+def _cmd_courses(args: Args) -> int:
+    """课表：看状态、导入 .ics / .csv / .xlsx。
+
+    ※ `--dry-run` = 只解析、不写盘（与导入预览同一条路）。
+    """
+    action = args.rest[0] if args.rest else ""
+    if action not in ("", "import"):
+        _fail(f"不认识的子命令：{action}")
+        _say("  用法：python -m yechao courses              看当前课表")
+        _say("        python -m yechao courses import FILE  导入课表")
+        return 2
+
+    st = _settings_from(args)
+    from yechao.bootstrap import make_app_or_explain
+
+    app = make_app_or_explain(settings=st)
+    try:
+        if action == "":
+            courses = app.load_courses()
+            if courses is None:
+                _warn("课表还没导入，或文件读不出来")
+                _say("  导入：python -m yechao courses import 课表.ics")
+                return 1
+            _ok(f"课表 {len(courses)} 节")
+            for c in courses[:10]:
+                _say(f"  {c.start} → {c.end}  {c.label}"
+                     + (f"  @ {c.place}" if c.place else ""))
+            if len(courses) > 10:
+                _say(f"  ……还有 {len(courses) - 10} 节")
+            return 0
+
+        if len(args.rest) < 2:
+            _fail("缺文件路径")
+            _say("  用法：python -m yechao courses import 课表.ics")
+            return 2
+        path = Path(args.rest[1]).expanduser()
+        if not path.exists():
+            _fail(f"文件不存在：{path}")
+            return 2
+
+        suffix = path.suffix.lower()
+        if suffix == ".xlsx":
+            import base64
+
+            content = ""
+            content_base64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        elif suffix in (".ics", ".csv"):
+            content = path.read_text(encoding="utf-8-sig")
+            content_base64 = ""
+        else:
+            _fail("只支持 .ics / .csv / .xlsx")
+            return 2
+
+        result = app.import_courses(
+            fmt="auto",
+            content=content,
+            content_base64=content_base64,
+            filename=path.name,
+            apply=not args.dry_run,
+        )
+        _ok(
+            f"识别到 {len(result.courses)} 节"
+            + ("" if result.applied else "（--dry-run，未写盘）")
+        )
+        if result.duplicates_removed:
+            _say(f"  去重 {result.duplicates_removed} 节")
+        for w in result.warnings:
+            _warn(w)
+        return 0
+    finally:
+        app.close()
+
+
 # ── 入口 ────────────────────────────────────────────────────────────
 
 
@@ -1695,6 +1887,7 @@ _HANDLERS = {
     "serve": _cmd_serve,
     "ledger": _cmd_ledger,
     "consent": _cmd_consent,
+    "courses": _cmd_courses,
 }
 
 
@@ -1729,10 +1922,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         _fail(f"--fresh 只对 demo 有意义（当前命令：{args.command}）")
         return 2
 
-    if args.dry_run and args.command != "cloud":
-        # ※ 同 `--fresh` / `--source`：**_dry-run 是个「不发请求」的开关**，
-        # 静默忽略它的后果是「用户以为什么都没发，实际全跑了」。
-        _fail(f"--dry-run 只对 cloud 有意义（当前命令：{args.command}）")
+    if args.dry_run and args.command not in ("cloud", "courses"):
+        # ※ 同 `--fresh` / `--source`：**_dry-run 是个「不发请求/不写盘」的
+        # 开关**，静默忽略它的后果是「用户以为什么都没做，实际全跑了」。
+        _fail(f"--dry-run 只对 cloud / courses 有意义（当前命令：{args.command}）")
         return 2
 
     if args.source and args.command != "ingest":

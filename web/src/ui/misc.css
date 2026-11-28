@@ -107,6 +107,23 @@
   color: var(--fg-2);
 }
 
+.helpcard__install {
+  margin-top: var(--s4);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.helpcard__install h3 {
+  margin-bottom: var(--s2);
+  font-size: var(--fs-card);
+}
+
+.helpcard__install p {
+  margin-bottom: var(--s2);
+  color: var(--fg-2);
+  font-size: var(--fs-note);
+}
+
 .helpcard button {
   width: 100%;
   padding: var(--s2);
@@ -217,6 +234,8 @@
 }
 
 @media (max-width: 767px) {
+  /* 提醒条留在**文档流内**（static）：它是顶部的通知，不该压住内容。
+     窄屏允许换行 —— 长文案与两个按钮各占一行比硬挤在一行好读。 */
   .remind {
     position: static;
     height: auto;
@@ -225,7 +244,40 @@
     padding: var(--s2) var(--s3);
   }
 
+  /* 两个按钮 ≥44×44 触控目标。 */
+  .remind__yes,
+  .remind__no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 var(--s2);
+  }
+
   .phead__title {
     font-size: 20px;
+  }
+
+  /* Help 浮层：卡片不能顶出视口，超出的内容在卡片内部滚动。
+     ※ 这里只立住**高度与安全区**两条；焦点陷阱、Esc/遮罩关闭、
+       关闭按钮尺寸等完整行为在 T3。 */
+  .helpwrap {
+    padding: var(--s4) max(12px, env(safe-area-inset-right))
+      calc(var(--s4) + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+
+  .helpcard {
+    width: 100%;
+    max-width: none;
+    /* `dvh` 兜 `vh`：移动地址栏收放时前者才是真实可视高度。 */
+    max-height: calc(100vh - 2 * var(--s4));
+    max-height: calc(100dvh - 2 * var(--s4));
+    overflow-y: auto;
+  }
+
+  /* 关闭按钮 ≥44×44 触控目标。 */
+  .helpcard button {
+    min-height: 44px;
   }
 }

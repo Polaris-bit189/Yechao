@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from yechao.application import courses as courses_uc
 from yechao.application import digest as digest_uc
 from yechao.application import extract as extract_uc
 from yechao.application import ingest as ingest_uc
@@ -206,7 +207,7 @@ def resolve_db_target(url: str, *, default_path: Path) -> tuple[str, str]:
         f"不认识的数据库连接串 scheme：{scheme}://。"
         f"只认这两种：`sqlite://<库文件路径>` 与 "
         f"`mysql://user:pass@host:3306/dbname`。"
-        f"（支持的后端名：{"、".join(mysql_store.SUPPORTED_SCHEMES)}）"
+        f"（支持的后端名：{'、'.join(mysql_store.SUPPORTED_SCHEMES)}）"
     )
 
 
@@ -265,8 +266,8 @@ class App:
     """
 
     settings: Settings
-    store: Any            # SqliteStore / MySQLStore（读写）
-    reader: Any           # SqliteStore / MySQLStore（只读）
+    store: Any  # SqliteStore / MySQLStore（读写）
+    reader: Any  # SqliteStore / MySQLStore（只读）
     #: ※ 缓存端口。本机是 `NullCache`（**可观测**的空实现），云上是
     #: `RedisCache`。它的类型在这里只能是 `Any` —— 与仓储同理，
     #: 组合根之上不该出现适配层的类名。
@@ -278,6 +279,34 @@ class App:
     #: ※ 云端那一个。它是**另一个客户端**，不是 `model` 的别名 ——
     #: 两者看的东西不同（原文 vs 脱敏条目），配错了就是隐私事故。
     cloud: OpenAIClient
+    #: 地图 provider。`None` = 未启用（`[map] enabled=false`）或没接线；
+    #: 路线端点据此回 501，而不是静默退回直线距离。
+    map: Any = None
+    #: 偏好信号/画像仓储（读写）与只读视图。
+    preference: Any = None
+    preference_reader: Any = None
+    preference_catalog: Any = None
+    preference_lock: Any = None
+    #: 独立的偏好模型端点；默认不配置 ⇒ 零出网。
+    preference_model: Any = None
+    privacy_protocol: Any = None
+
+    def preference_deps(self) -> Any:
+        from yechao.application.preference import PreferenceDeps
+
+        return PreferenceDeps(
+            signals=self.preference,
+            reader=self.preference_reader or self.preference,
+            catalog=self.preference_catalog,
+            items=self.store,
+            config=self.config,
+            cache=self.cache,
+            model=self.preference_model,
+            audit=self.audit,
+            clock=self.clock,
+            lock=self.preference_lock,
+            protocol=self.privacy_protocol,
+        )
 
     # ── 用例的依赖包 ──────────────────────────────────────────
 
@@ -302,6 +331,7 @@ class App:
             clock=self.clock,
             config=self.config,
             audit=self.audit,
+            preference=self.preference_deps(),
         )
 
     def ingest_deps(self, names: list[str] | None = None) -> ingest_uc.IngestDeps:
@@ -390,7 +420,9 @@ class App:
         raw_at = table.get("accepted_at")
         # `bool` 是 `int` 的子类 —— 不排掉的话 `accepted_at = true` 会被
         # 当成 1970-01-01T00:00:01，而那个时间戳看起来完全正常。
-        at = raw_at if isinstance(raw_at, int) and not isinstance(raw_at, bool) else None
+        at = (
+            raw_at if isinstance(raw_at, int) and not isinstance(raw_at, bool) else None
+        )
         raw_ver = table.get("version")
         text, why = consent.protocol_doc_text()
         return {
@@ -574,32 +606,99 @@ class App:
         `[]` = **课表是空的**。这两件事的形状**必须**不同 ——
         混起来会让「没读课表」显示成「没有课冲突」，而后者是一句假话
         （见 `domain/conflicts.py::course_conflicts`）。
-        """
-        from yechao.domain.conflicts import Course
-        from yechao.infrastructure.config.toml_store import load_toml
 
+        ※ 文件不在仍返回 `None`（保持既有日历行为）；真正的解析/校验
+        在 `TomlConfigStore.courses()` 里，坏行会抛 `ConfigError`。
+        """
         path = self.settings.config_dir / "courses.toml"
         if not path.exists():
             return None
         try:
-            raw = load_toml(path)
+            courses = self.config.courses()
         except ConfigError:
             return None
-        rows = raw.get("course")
-        if not isinstance(rows, list):
-            return None
-        out: list[Course] = []
-        for r in rows:
-            if not isinstance(r, dict) or "start" not in r:
-                continue
-            out.append(
-                Course(
-                    label=str(r.get("label") or "课"),
-                    start=int(r["start"]),
-                    end=int(r.get("end") or (int(r["start"]) + 90 * 60)),
-                )
-            )
-        return out
+        # ※ 文件存在但没有任何 [[course]]（常见于 config.example 复制过来的
+        # 模板）与「还没导入」在用户看来是同一件事；返回 None，让界面说
+        # 「还没导入 / 读不出来」，而不是「今天没课」。
+        return courses or None
+
+    def write_courses(self, courses: list[Any]) -> None:
+        """写课表（原子替换整份文件）。"""
+        self.config.set_courses(courses)
+
+    def course_deps(self) -> courses_uc.CourseImportDeps:
+        """课表导入用例的依赖包。"""
+        from yechao.infrastructure.config.course_import import CourseFileParser
+
+        return courses_uc.CourseImportDeps(
+            config=self.config,
+            parser=CourseFileParser(),
+            tz_offset=self.clock.tz_offset,
+        )
+
+    def import_courses(
+        self,
+        *,
+        fmt: str = "auto",
+        content: str = "",
+        content_base64: str = "",
+        filename: str = "",
+        apply: bool = False,
+    ) -> courses_uc.CourseImportResult:
+        """入口层用的薄包装：解析 + 可选落盘。"""
+        return courses_uc.import_courses(
+            self.course_deps(),
+            fmt=fmt,
+            content=content,
+            content_base64=content_base64,
+            filename=filename,
+            apply=apply,
+        )
+
+    def today_deps(self) -> Any:
+        """待做栏用例的依赖包。"""
+        from yechao.application import today as today_uc
+
+        return today_uc.TodayDeps(
+            items=self.reader,
+            config=self.config,
+            courses=self.load_courses(),
+            clock=self.clock,
+            manual=self.reader,
+            favorites=self.reader,
+            exclusions=self.reader,
+        )
+
+    def manual_deps(self) -> Any:
+        """手工待办用例的依赖包。写路径用读写连接。"""
+        from yechao.application import manual as manual_uc
+
+        return manual_uc.ManualDeps(store=self.store, clock=self.clock)
+
+    def schedule_deps(self) -> Any:
+        """收藏 / 移出安排用例的依赖包。"""
+        from yechao.application import schedule as schedule_uc
+
+        return schedule_uc.ScheduleDeps(
+            store=self.store,
+            reader=self.reader,
+            items=self.reader,
+            clock=self.clock,
+        )
+
+    def route_deps(self) -> Any:
+        """路线用例的依赖包。"""
+        from yechao.application import routes as routes_uc
+
+        max_places = 20
+        if self.map is not None:
+            max_places = self.map.cfg.max_places
+        return routes_uc.RouteDeps(
+            today=self.today_deps(),
+            map=self.map,
+            audit=self.audit,
+            max_places=max_places,
+        )
 
     # ── 只读自检（`doctor` 用）────────────────────────────────
 
@@ -627,8 +726,7 @@ class App:
                 cur = conn.cursor()
                 try:
                     cur.execute(
-                        "INSERT INTO `kvs` (`key`, `value`) "
-                        "VALUES ('__probe__', 'x')"
+                        "INSERT INTO `kvs` (`key`, `value`) VALUES ('__probe__', 'x')"
                     )
                 finally:
                     cur.close()
@@ -641,9 +739,7 @@ class App:
 
         readonly = sqlite_store.open_readonly(Path(target))
         try:
-            readonly.execute(
-                "INSERT INTO kvs (key, value) VALUES ('__probe__', 'x')"
-            )
+            readonly.execute("INSERT INTO kvs (key, value) VALUES ('__probe__', 'x')")
         except Exception:
             return True, "写操作被数据库拒绝（这是要的行为）"
         else:
@@ -713,7 +809,17 @@ class _PromptAdapter:
 
     @property
     def EXTRACT_MAX_TOKENS(self) -> int:
-        return self._mod.EXTRACT_MAX_TOKENS
+        """单次请求的生成上限。**配置优先，常量兜底**。
+
+        ※ 为什么不是直接返回常量：`max_tokens` 与端点的上下文窗口共用一块
+        预算。Ollama 默认 4096 上下文时，请求 32768 会在边界被截断，
+        `finish_reason=length`，整批失败（实测）。而 32k 上下文在 CPU 上
+        每批要十几分钟 —— 「调大上下文」不是通用解。
+        ⇒ 让用端点的人按自己能力配 `[llm] max_tokens`；不配就是常量默认值，
+        行为与改动前逐字相同。
+        """
+        llm = self._config.llm()
+        return getattr(llm, "max_tokens", self._mod.EXTRACT_MAX_TOKENS)
 
     def build_extract_user(self, messages: list[Any], scrubbed: list[str]) -> str:
         return self._mod.build_extract_user(messages, scrubbed)
@@ -739,16 +845,38 @@ def make_app(
 
     store, reader = _build_stores(st, readonly=readonly)
 
+    # ※ `OSMProvider` 由 `build_map_provider` 实例化；这里显式 import 一次，
+    # 是为了让「适配层实现都接上了线」那条判据看得见它（见 test_layering）。
+    from yechao.infrastructure.maps import build_map_provider
+    from yechao.infrastructure.maps.osm import OSMProvider  # noqa: F401
+
+    config = TomlConfigStore(st.config_dir)
+    cache = _build_cache(st)
+    map_cfg = config.map()
+    map_provider = build_map_provider(map_cfg, cache)
+    preference, preference_reader, preference_catalog, preference_lock = (
+        _build_preference(st, readonly=readonly, items=reader)
+    )
+
+    from yechao.infrastructure.config.privacy_protocol import FilePrivacyProtocolStore
+
     return App(
         settings=st,
         store=store,
         reader=reader,
-        cache=_build_cache(st),
-        config=TomlConfigStore(st.config_dir),
+        cache=cache,
+        config=config,
         audit=JsonlAuditLog(st.data_dir),
         clock=SystemClock(),
         model=OpenAIClient(_read_llm(st)),
         cloud=OpenAIClient(_read_cloud(st)),
+        map=map_provider,
+        preference=preference,
+        preference_reader=preference_reader,
+        preference_catalog=preference_catalog,
+        preference_lock=preference_lock,
+        preference_model=OpenAIClient(_read_preference_model(st)),
+        privacy_protocol=FilePrivacyProtocolStore(ROOT / "docs" / "偏好与隐私说明.md"),
     )
 
 
@@ -758,9 +886,7 @@ def _build_stores(st: Settings, *, readonly: bool) -> tuple[Any, Any]:
     ※ 这是「用哪个后端」**唯一**的答案所在。用例层、入口层都拿不到这个
     判断 —— 它们只看到端口。
     """
-    backend, target = resolve_db_target(
-        db_url_from_env(), default_path=st.db_path
-    )
+    backend, target = resolve_db_target(db_url_from_env(), default_path=st.db_path)
 
     if backend == "mysql":
         # ※ 只读那条也走 `connect_mysql(readonly=True)`，而不是「同一个
@@ -806,6 +932,11 @@ def _build_stores(st: Settings, *, readonly: bool) -> tuple[Any, Any]:
 
     if not path.exists():
         sqlite_store.init_db(path)
+    else:
+        # ※ 旧库升级：补建新增的表/索引（`CREATE ... IF NOT EXISTS` 幂等），
+        # 但**不重建全文索引** —— 那是 `init_db` 的活，O(全表)，不该每次启动跑。
+        # 没有这一步，旧库配上新代码会在第一次读 `preference_*` 时 500。
+        sqlite_store.ensure_schema(path)
     # ※ **写连接也按线程隔离。** 理由与上一段相同：`serve` 的写端点跑在
     # FastAPI 的线程池里，共享一条连接时并发写会炸 —— 而这条 bug 在
     # 单线程测试里一个都抓不到，只有浏览器真的并发请求时才出现。
@@ -882,6 +1013,61 @@ def _seed_config_if_empty(st: Settings) -> None:
     for src in template.iterdir():
         if src.is_file():
             shutil.copy2(src, st.config_dir / src.name)
+
+
+def _build_preference(
+    st: Settings, *, readonly: bool, items: Any
+) -> tuple[Any, Any, Any, Any]:
+    """装配偏好读写、只读、候选与锁。"""
+    from yechao.infrastructure.persistence import preference_store
+
+    backend, target = resolve_db_target(db_url_from_env(), default_path=st.db_path)
+    if backend == "mysql":
+        writer = preference_store.MySqlPreferenceStore(
+            factory=lambda: mysql_store.connect_mysql(target, readonly=False)
+        )
+        if readonly:
+            reader = preference_store.MySqlPreferenceStore(
+                factory=lambda: mysql_store.connect_mysql(target, readonly=True),
+                readonly=True,
+            )
+        else:
+            reader = preference_store.MySqlPreferenceStore(
+                factory=lambda: mysql_store.connect_mysql(target, readonly=True),
+                readonly=True,
+            )
+        catalog = preference_store.MySqlPreferenceCatalog(items)
+    else:
+        path = Path(target)
+        if not path.exists():
+            sqlite_store.init_db(path)
+        writer = preference_store.SqlitePreferenceStore(
+            factory=lambda: sqlite_store.connect(path)
+        )
+        reader = preference_store.SqlitePreferenceStore(
+            factory=lambda: sqlite_store.open_readonly(path), readonly=True
+        )
+        catalog = preference_store.SqlitePreferenceCatalog(items)
+    lock = preference_store.KvPreferenceLock(writer)
+    return writer, reader, catalog, lock
+
+
+def _read_preference_model(st: Settings) -> ModelConfig:
+    """独立 `[preference_model]` 端点；没配 ⇒ 空端点（零出网）。"""
+    cfg = TomlConfigStore(st.config_dir).preference_model()
+    key = (
+        os.environ.get("YECHAO_PREFERENCE_API_KEY")
+        or os.environ.get("YECHAO_CLOUD_API_KEY")
+        or os.environ.get("YECHAO_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    )
+    return ModelConfig(
+        base_url=cfg.base_url.strip(),
+        model=cfg.model.strip(),
+        enable_thinking=cfg.enable_thinking,
+        api_key=key.strip(),
+    )
 
 
 def _read_llm(st: Settings) -> ModelConfig:

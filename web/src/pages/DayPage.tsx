@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   getDigest,
   getDigests,
@@ -13,6 +13,7 @@ import { ago, mdhmText, weekdayOf } from '../lib/time'
 import { kindColor } from '../lib/theme'
 import { IcChevron, IcPin } from '../ui/icons'
 import { SourceTag } from '../ui/SourceTag'
+import { TodayPanel } from './TodayPanel'
 import './DayPage.css'
 
 /**
@@ -60,29 +61,39 @@ export function DayPage() {
 
   if (err) {
     return (
-      <div className="fail">
-        <span>{err}</span>
-        <button type="button" onClick={() => location.reload()}>
-          重试
-        </button>
-      </div>
+      <Shell>
+        <div className="fail">
+          <span>{err}</span>
+          <button type="button" onClick={() => location.reload()}>
+            重试
+          </button>
+        </div>
+      </Shell>
     )
   }
 
-  if (!list) return <p className="quiet">读取日报…</p>
+  if (!list) {
+    return (
+      <Shell>
+        <p className="quiet">读取日报…</p>
+      </Shell>
+    )
+  }
 
   if (list.length === 0) {
     return (
-      <p className="quiet">
-        还没有日报。生成方式：<code>python -m yechao digest</code>
-      </p>
+      <Shell>
+        <p className="quiet">
+          还没有日报。生成方式：<code>python -m yechao digest</code>
+        </p>
+      </Shell>
     )
   }
 
   const older = list.filter((x) => x.digest_id !== picked)
 
   return (
-    <div className="day">
+    <Shell>
       <header className="day__head">
         <div>
           <h1 className="day__date">{detail?.day ?? list[0].day}</h1>
@@ -132,6 +143,24 @@ export function DayPage() {
           ))}
         </section>
       )}
+    </Shell>
+  )
+}
+
+/**
+ * 日报外壳：待做栏在 DOM 中先于正文。
+ *
+ * 桌面 CSS 把待做栏放到右列；≤900px 单列时它自然出现在正文前面。
+ * 所有早退分支（加载中 / 出错 / 还没有日报）都走这里 ——
+ * 否则「没有日报」时待做栏会跟着消失，而它恰恰是那时候唯一的行动入口。
+ */
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <div className="day">
+      <div className="daywrap">
+        <TodayPanel />
+        <div className="daywrap__main">{children}</div>
+      </div>
     </div>
   )
 }

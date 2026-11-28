@@ -28,13 +28,31 @@ from yechao.infrastructure.cache.null_cache import NullCache
 from yechao.infrastructure.cache.redis_cache import RedisCache
 from yechao.infrastructure.persistence import sqlite_store
 from yechao.infrastructure.persistence.mysql_store import MySQLStore
+from yechao.infrastructure.persistence.preference_store import (
+    KvPreferenceLock,
+    MySqlPreferenceCatalog,
+    MySqlPreferenceStore,
+    SqlitePreferenceCatalog,
+    SqlitePreferenceStore,
+)
 
 STORES = ("SqliteStore", "MySQLStore")
+
+#: 偏好仓储端口与实现。
+PREFERENCE_STORES = ("SqlitePreferenceStore", "MySqlPreferenceStore")
+PREFERENCE_PORTS = (
+    ports.PreferenceRepository,
+    ports.PreferenceCatalogRepository,
+    ports.PreferenceLock,
+)
 
 #: 仓储端口。
 REPOSITORY_PORTS = (
     ports.MessageRepository,
     ports.ItemRepository,
+    ports.ManualTaskRepository,
+    ports.FavoriteRepository,
+    ports.ScheduleExclusionRepository,
     ports.EditRepository,
     ports.DigestRepository,
     ports.JobRepository,
@@ -106,9 +124,7 @@ def test_实现的签名覆盖端口(impl_name: str) -> None:
     problems: list[str] = []
     for proto in REPOSITORY_PORTS:
         problems += _missing_params(impl, proto)
-    assert not problems, (
-        f"{impl_name} 与端口的签名对不上：\n  " + "\n  ".join(problems)
-    )
+    assert not problems, f"{impl_name} 与端口的签名对不上：\n  " + "\n  ".join(problems)
 
 
 @pytest.mark.parametrize("impl_name", STORES)
@@ -136,6 +152,31 @@ def test_签名判据真的会失败() -> None:
     assert any("search" in p for p in problems), problems
 
 
+@pytest.mark.parametrize("impl_name", PREFERENCE_STORES)
+def test_偏好仓储满足端口与签名(impl_name: str) -> None:
+    cls = {
+        "SqlitePreferenceStore": SqlitePreferenceStore,
+        "MySqlPreferenceStore": MySqlPreferenceStore,
+    }[impl_name]
+    impl = object.__new__(cls)
+    assert isinstance(impl, ports.PreferenceRepository)
+    assert _missing_params(impl, ports.PreferenceRepository) == []
+
+
+@pytest.mark.parametrize(
+    "catalog", [SqlitePreferenceCatalog(object()), MySqlPreferenceCatalog(object())]
+)
+def test_偏好候选仓储满足端口(catalog) -> None:
+    assert isinstance(catalog, ports.PreferenceCatalogRepository)
+    assert _missing_params(catalog, ports.PreferenceCatalogRepository) == []
+
+
+@pytest.mark.parametrize("lock", [KvPreferenceLock(object())])
+def test_偏好锁满足端口(lock) -> None:
+    assert isinstance(lock, ports.PreferenceLock)
+    assert _missing_params(lock, ports.PreferenceLock) == []
+
+
 # ── 缓存 ────────────────────────────────────────────────────────────
 
 
@@ -152,6 +193,4 @@ def test_两个后端的_stats_键集一致() -> None:
     `RedisCache(object())` 只是拿它的**类**，不调它（调了会抛，因为
     `object()` 没有 `get`）。这里只比键集，所以不调。
     """
-    assert set(NullCache().stats()) == set(
-        RedisCache(object()).stats()
-    )
+    assert set(NullCache().stats()) == set(RedisCache(object()).stats())

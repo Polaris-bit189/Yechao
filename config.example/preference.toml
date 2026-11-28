@@ -1,0 +1,37 @@
+# 个性化偏好设置。
+#
+# ※ 默认零出网：模型分析默认关闭，只有显式允许且配置了
+#    `config/settings.toml` 的 `[preference_model]` 才会调用模型。
+# ※ 画像与行为信号存在主库；这份文件是用户可读可改的设置。
+
+# 是否开启个性化。关闭后只按发布时间排序，不采集新信号。
+enabled = true
+
+# 探索位比例。0 ～ 0.3（0% ～ 30%），默认 0.1。
+exploration_ratio = 0.1
+
+# 「不感兴趣」屏蔽期。7 ～ 90 天，默认 30。
+block_days = 30
+
+# 候选窗口。1 ～ 90 天，默认 14。
+candidate_window_days = 14
+
+# 单页推荐条数。1 ～ 50，默认 20。
+page_size = 20
+
+# 暂停到期时刻（Unix 秒）。0 = 没有暂停；只允许写未来时刻。
+paused_until = 0
+
+# 已接受的偏好隐私协议版本。空串 = 未接受（不采集）。
+accepted_privacy_version = ""
+
+# 是否允许把脱敏条目摘要发送给模型分析。默认 false。
+model_analysis = false
+
+# 已确认的模型端点类别："" / "local" / "cloud"。
+# 首次允许云端端点时必须二次确认，并记录确认时间。
+model_endpoint_class = ""
+model_confirmed_at = 0
+
+# 设置来源：builtin / user / imported。由程序维护。
+source = "user"

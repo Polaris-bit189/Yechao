@@ -97,7 +97,44 @@ CREATE TABLE IF NOT EXISTS items (
 
 CREATE INDEX IF NOT EXISTS idx_items_event ON items(event_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_items_deadline ON items(deadline_ts);
+CREATE INDEX IF NOT EXISTS idx_items_start ON items(start_ts);
 CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
+
+-- 手工待办：用户直接输入，没有源消息、不过核验闸门。
+-- ※ 单独一张表，不塞进 `items` —— 那条表的核心判据是「这条有没有依据」。
+CREATE TABLE IF NOT EXISTS manual_tasks (
+    task_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    day              TEXT    NOT NULL,
+    title            TEXT    NOT NULL,
+    detail           TEXT,
+    place            TEXT,
+    deadline_ts      INTEGER,
+    duration_seconds INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL DEFAULT 0,
+    deleted          INTEGER NOT NULL DEFAULT 0,
+    deleted_at       INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_manual_tasks_day ON manual_tasks(day, deleted);
+
+-- 收藏：把已有条目加入「今日安排」。一条条目只收藏一次；软删后可以再收藏。
+CREATE TABLE IF NOT EXISTS favorites (
+    item_id    INTEGER PRIMARY KEY,
+    day        TEXT    NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    deleted    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorites_day ON favorites(day, deleted);
+
+-- 「移出今日安排」：按天记住被移出的 key（item: / course: / manual:），
+-- 重排时跳过。源条目本身不删。
+CREATE TABLE IF NOT EXISTS schedule_exclusions (
+    day        TEXT    NOT NULL,
+    ref_key    TEXT    NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, ref_key)
+);
 
 CREATE TABLE IF NOT EXISTS item_sources (
     item_id INTEGER NOT NULL,
@@ -240,4 +277,189 @@ CREATE INDEX IF NOT EXISTS idx_run_entries_msg ON run_entries(msg_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     title, detail, content='items', content_rowid='item_id', tokenize='trigram'
 );
+
+-- ── 个性化偏好 ──────────────────────────────────────────────────────
+--
+-- ※ 只新增表，不改既有表：旧库升级后没有信号/画像 ⇒ 冷启动。
+-- 表名是**对外契约**，新增列只能追加。
+
+CREATE TABLE IF NOT EXISTS preference_signals (
+    signal_id       TEXT    PRIMARY KEY,
+    client_event_id TEXT    NOT NULL,
+    item_id         INTEGER NOT NULL,
+    signal_type     TEXT    NOT NULL,
+    occurred_at     INTEGER NOT NULL,
+    source_surface  TEXT    NOT NULL DEFAULT 'recommend',
+    reason_code     TEXT,
+    old_kind        TEXT,
+    new_kind        TEXT,
+    duration_ms     INTEGER NOT NULL DEFAULT 0,
+    revocable       INTEGER NOT NULL DEFAULT 1,
+    revoked         INTEGER NOT NULL DEFAULT 0,
+    revoked_at      INTEGER,
+    item_invalidated INTEGER NOT NULL DEFAULT 0,
+    CHECK (length(signal_id) <= 64),
+    CHECK (length(client_event_id) <= 128),
+    CHECK (length(signal_type) <= 32)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pref_signals_client
+    ON preference_signals(client_event_id);
+
+CREATE INDEX IF NOT EXISTS idx_pref_signals_item
+    ON preference_signals(item_id, signal_type, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_pref_signals_occurred
+    ON preference_signals(occurred_at);
+
+CREATE TABLE IF NOT EXISTS preference_signal_dimensions (
+    signal_id       TEXT    NOT NULL,
+    dimension_type  TEXT    NOT NULL,
+    dimension_key   TEXT    NOT NULL,
+    occurred_at     INTEGER NOT NULL,
+    weight          REAL    NOT NULL,
+    evidence_class  TEXT    NOT NULL,
+    PRIMARY KEY (signal_id, dimension_type, dimension_key),
+    CHECK (weight = weight),
+    CHECK (abs(weight) < 1e300)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_sig_dims
+    ON preference_signal_dimensions(dimension_type, dimension_key, occurred_at);
+
+CREATE TABLE IF NOT EXISTS preference_profiles (
+    profile_version      INTEGER PRIMARY KEY,
+    generated_at         INTEGER NOT NULL,
+    status               TEXT    NOT NULL DEFAULT 'cold_start',
+    signal_count         INTEGER NOT NULL DEFAULT 0,
+    decay_half_life_days INTEGER NOT NULL DEFAULT 30,
+    used_model           INTEGER NOT NULL DEFAULT 0,
+    model_endpoint_class TEXT,
+    model_failure_code   TEXT,
+    is_active            INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pref_profiles_active
+    ON preference_profiles(is_active) WHERE is_active = 1;
+CREATE INDEX IF NOT EXISTS idx_pref_profiles_generated
+    ON preference_profiles(generated_at);
+
+CREATE TABLE IF NOT EXISTS preference_dimensions (
+    profile_version INTEGER NOT NULL,
+    dimension_type  TEXT    NOT NULL,
+    dimension_key   TEXT    NOT NULL DEFAULT '',
+    label           TEXT    NOT NULL DEFAULT '',
+    band            TEXT    NOT NULL DEFAULT 'neutral',
+    confidence      TEXT    NOT NULL DEFAULT 'low',
+    learning_count  INTEGER NOT NULL DEFAULT 0,
+    explicit_count  INTEGER NOT NULL DEFAULT 0,
+    learning_mass   REAL    NOT NULL DEFAULT 0,
+    explicit_mass   REAL    NOT NULL DEFAULT 0,
+    score           REAL    NOT NULL DEFAULT 0,
+    last_evidence_at INTEGER NOT NULL DEFAULT 0,
+    manual_override TEXT,
+    PRIMARY KEY (profile_version, dimension_type, dimension_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_dims_profile
+    ON preference_dimensions(profile_version, dimension_type);
+
+CREATE TABLE IF NOT EXISTS preference_dimension_state (
+    dimension_type   TEXT    NOT NULL,
+    dimension_key    TEXT    NOT NULL,
+    score            REAL    NOT NULL DEFAULT 0,
+    last_decay_at    INTEGER NOT NULL DEFAULT 0,
+    learning_count   INTEGER NOT NULL DEFAULT 0,
+    explicit_count   INTEGER NOT NULL DEFAULT 0,
+    learning_mass    REAL    NOT NULL DEFAULT 0,
+    explicit_mass    REAL    NOT NULL DEFAULT 0,
+    last_evidence_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (dimension_type, dimension_key)
+);
+
+CREATE TABLE IF NOT EXISTS preference_item_state (
+    item_id       INTEGER PRIMARY KEY,
+    read_at       INTEGER,
+    read_surface  TEXT,
+    snoozed_until INTEGER,
+    blocked_until INTEGER,
+    block_reason  TEXT,
+    updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_item_blocked
+    ON preference_item_state(blocked_until);
+CREATE INDEX IF NOT EXISTS idx_pref_item_snoozed
+    ON preference_item_state(snoozed_until);
+
+CREATE TABLE IF NOT EXISTS preference_overrides (
+    override_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    dimension_type TEXT    NOT NULL,
+    dimension_key  TEXT    NOT NULL,
+    direction      TEXT    NOT NULL,
+    set_at         INTEGER NOT NULL,
+    expires_at     INTEGER,
+    revoked        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_overrides
+    ON preference_overrides(dimension_type, dimension_key, revoked);
+
+CREATE TABLE IF NOT EXISTS preference_recommendation_runs (
+    run_id              TEXT    PRIMARY KEY,
+    generated_at        INTEGER NOT NULL,
+    profile_version     INTEGER,
+    candidate_total     INTEGER NOT NULL DEFAULT 0,
+    candidate_considered INTEGER NOT NULL DEFAULT 0,
+    returned            INTEGER NOT NULL DEFAULT 0,
+    degraded            INTEGER NOT NULL DEFAULT 0,
+    degrade_code        TEXT,
+    empty_reason        TEXT,
+    duration_ms         INTEGER NOT NULL DEFAULT 0,
+    manual_refresh      INTEGER NOT NULL DEFAULT 0,
+    no_change           INTEGER NOT NULL DEFAULT 0,
+    filter_counts       TEXT    NOT NULL DEFAULT '{}',
+    candidate_fingerprint TEXT  NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_runs_generated
+    ON preference_recommendation_runs(generated_at);
+
+CREATE TABLE IF NOT EXISTS preference_impressions (
+    impression_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id       INTEGER NOT NULL,
+    rank          INTEGER NOT NULL,
+    profile_version INTEGER NOT NULL DEFAULT 0,
+    shown_at      INTEGER NOT NULL,
+    surface       TEXT    NOT NULL DEFAULT 'recommend',
+    clicked       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_impressions_item
+    ON preference_impressions(item_id, shown_at);
+CREATE INDEX IF NOT EXISTS idx_pref_impressions_shown
+    ON preference_impressions(shown_at);
+
+CREATE TABLE IF NOT EXISTS digest_recommendations (
+    digest_id  INTEGER NOT NULL,
+    rank       INTEGER NOT NULL,
+    item_id    INTEGER NOT NULL,
+    reason_code TEXT   NOT NULL DEFAULT 'generic_time',
+    reason_text TEXT   NOT NULL DEFAULT '',
+    overdue    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (digest_id, rank)
+);
+
+CREATE INDEX IF NOT EXISTS idx_digest_recommendations_digest
+    ON digest_recommendations(digest_id);
+
+CREATE TABLE IF NOT EXISTS preference_actions (
+    audit_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          INTEGER NOT NULL,
+    action      TEXT    NOT NULL,
+    result      TEXT    NOT NULL DEFAULT '',
+    detail_code TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_pref_actions_at ON preference_actions(at);
+
 """

@@ -17,17 +17,21 @@ import { mkdirSync } from 'node:fs'
 const theme = process.argv[2] ?? 'yoi'
 const prefix = process.argv[3] ?? 'now'
 const pages = process.argv.slice(4).map(Number)
-const idxs = pages.length > 0 ? pages : [0, 1, 2, 3, 4, 5]
+const idxs = pages.length > 0 ? pages : [0, 1, 2, 3, 4, 5, 6]
 
 const URL = process.env.YC_URL ?? 'http://127.0.0.1:9000/'
 const OUT = 'tools/shots'
 mkdirSync(OUT, { recursive: true })
 
-const NAMES = ['digests', 'feed', 'cats', 'calendar', 'privacy', 'settings']
+const NAMES = ['digests', 'recommend', 'feed', 'cats', 'calendar', 'privacy', 'settings']
 
 // MOBILE=1 拍窄屏（375×812，规格里移动端截图用的尺寸）。
 const MOBILE = process.env.MOBILE === '1'
-const SIZE = MOBILE ? { width: 375, height: 812 } : { width: 1440, height: 1000 }
+// WIDTH/HEIGHT 可显式覆盖，便于 320 与 768 的档位截图。
+const SIZE = {
+  width: Number(process.env.WIDTH) || (MOBILE ? 375 : 1440),
+  height: Number(process.env.HEIGHT) || (MOBILE ? 812 : 1000),
+}
 
 const b = await chromium.launch()
 const p = await b.newPage({ viewport: SIZE })

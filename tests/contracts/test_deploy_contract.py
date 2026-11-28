@@ -115,12 +115,15 @@ def test_没有多余的变量_在_example_里却不在_compose_里() -> None:
     env_example = ROOT / ".env.example"
     if not env_example.is_file():
         pytest.skip(".env.example 不存在（上一条已经报过）")
-    declared = set(re.findall(r"^\s*([A-Z_][A-Z0-9_]*)=", _read(env_example), re.MULTILINE))
+    declared = set(
+        re.findall(r"^\s*([A-Z_][A-Z0-9_]*)=", _read(env_example), re.MULTILINE)
+    )
     compose = _read(DEPLOY / "docker-compose.yml")
 
     # ※ `COMPOSE_*` / `DOCKER_*` 是 compose 自己认的，不该要求它们出现在文件里
     unused = {
-        v for v in declared
+        v
+        for v in declared
         if v not in compose and not v.startswith(("COMPOSE_", "DOCKER_"))
     }
     assert not unused, (
@@ -187,6 +190,61 @@ def test_初始化脚本不含_CRLF() -> None:
     )
 
 
+def test_compose_要求访问令牌() -> None:
+    """容器部署**必须**有令牌 —— 否则 33 个写接口对公网敞开。
+
+    ## 为什么这条值得一个契约
+
+    外部评审指出的 P0：Compose 把宿主端口映射出去，而 API 有 33 个写接口、
+    零鉴权。最狠的不是删条目，是 `PUT /api/llm` —— 改掉模型端点，
+    「原文不出本机」这个核心主张当场失效。
+
+    修法有两层，这里钉住**部署侧**那一层：
+      · compose 把 YECHAO_AUTH_TOKEN 写成 `${VAR:?}`（缺了就中止）
+      · 三个服务都要声明（契约测试要求同一组必填项）
+    应用侧那一层（拒绝启动 + 中间件）在 `tests/interfaces/test_auth.py`。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    # ① 必须是「必填」写法，不能是 `${VAR:-}`（可空）
+    assert "${YECHAO_AUTH_TOKEN:?" in compose, (
+        "compose 里 YECHAO_AUTH_TOKEN 不是必填写法 —— 没配时会静默敞开"
+    )
+    # ② 三个服务各声明一次
+    assert compose.count("YECHAO_AUTH_TOKEN") >= 3, (
+        f"只有 {compose.count('YECHAO_AUTH_TOKEN')} 处声明，三个服务都要有"
+    )
+
+    # ③ 示例文件要有它，否则用户部署时撞「缺少必填值」
+    env_example = (root / ".env.example").read_text(encoding="utf-8")
+    assert "YECHAO_AUTH_TOKEN" in env_example, ".env.example 里没有这个变量"
+
+    # ④ 默认不校验（本机）—— 这条写进应用侧，防止有人「一律强制」把
+    #    三步复现多一步。判据在 auth.py，这里只钉住它存在且说了回环。
+    auth_src = (root / "yechao" / "interfaces" / "auth.py").read_text(encoding="utf-8")
+    assert "127.0.0.1" in auth_src and "needs_auth" in auth_src
+
+
+def test_入口脚本不把云端口令写进配置() -> None:
+    """※ 这条判据防的是「为了省事把 key 写进配置文件」。
+
+    那条路**不会报错，只会悄悄泄漏**：配置文件会被导出（`/api/config/export`）、
+    会被提交，而写进去的口令看起来只是「配好了」。所以云端口令**只在环境变量里**，
+    `entrypoint.sh` 只把地址与模型名写进 `[cloud]`。
+
+    ※ 判据是**文本**的（真跑它需要 docker），但它抓的正是那个形态：
+    只要脚本里出现 `YECHAO_CLOUD_API_KEY`，无论写去哪都算命中。
+    """
+    script = _read(DEPLOY / "entrypoint.sh")
+    assert "YECHAO_CLOUD_API_KEY" not in script, (
+        "entrypoint.sh 里出现了 `YECHAO_CLOUD_API_KEY` —— "
+        "云端口令只在环境变量里，写进任何文件都是泄漏。"
+    )
+
+
 # ── 判据三：镜像里真的有前端产物 ────────────────────────────────────
 
 
@@ -208,7 +266,8 @@ def test_Dockerfile_把_web_dist_拷进镜像() -> None:
     # ⇒ 只看**以 COPY 开头的行**。
     dockerfile = _read(DEPLOY / "Dockerfile")
     copy_lines = [
-        ln.strip() for ln in dockerfile.splitlines()
+        ln.strip()
+        for ln in dockerfile.splitlines()
         if ln.strip().upper().startswith("COPY ")
     ]
     assert any("web/dist" in ln for ln in copy_lines), (
