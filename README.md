@@ -9,18 +9,43 @@
 
 ## 三步复现
 
-※ 先把配置模板复制一份（见下节「第一次运行」）。
+### 从零开始的完整步骤（Windows 实测过；Linux/macOS 把 `python` 换成 `python3`）
 
 ```bash
-python -m yechao demo      # 离线建库，不需密钥
-python -m yechao refine    # 本地模型抽取（需要 OpenAI 兼容端点）
-python -m yechao digest    # 生成日报
-python -m yechao serve     # 网页打开
+# ① 建虚拟环境（不用 venv 也行，但推荐 —— 免得污染全局包）
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -e .        # Windows
+# source .venv/bin/activate && pip install -e .     # Linux / macOS
+
+# ② 复制配置模板
+#   Windows: Copy-Item -Recurse -LiteralPath config.example -Destination config
+cp -r config.example config
+
+# ③ 三步复现
+python -X utf8 -m yechao demo      # 离线建库，不需密钥
+python -X utf8 -m yechao refine    # 本地模型抽取（需要 OpenAI 兼容端点）
+python -X utf8 -m yechao digest    # 生成日报
+python -X utf8 -m yechao serve     # 网页打开
 ```
+
+> **`-X utf8` 是必须的（Windows）**。中文 Windows 控制台默认 GBK，不带它会
+> 在打印中文时抛 `UnicodeEncodeError`。Linux / macOS 上加不加都行。
+
+> **`refine` 会跑很久**：36 条合成语的批次在 CPU 上约 **40 分钟**（27B 模型、
+> 8C16G、无 GPU 实测）。这是正常速度，不是卡住了。想快就把模型换小
+> （见下节），或者只跑 `demo` + `serve` 看界面。
+
+> **`refine` 的退出码**：有批次失败时返回非零。这时**先看账本**
+> （`python -m yechao ledger`），它逐条说明哪些消息为什么没进条目；
+> 已经抽出来的条目是**保存了的**，不会因为整批失败丢掉。
 
 `demo` 不联网、不需要任何密钥：它**走源层**取仓库自带的合成语料（见 `ingest`）、建库、
 生成默认配置与群清单快照，并把预筛「保留多少、丢弃多少、为什么」打印出来。
 `serve` 默认打开 <http://127.0.0.1:9000>，端口被占用时会自动往上找一个，并把实际地址打印出来。
+
+> **`digest` 处理哪一天**：默认取**库里最新条目那一天**（不是今天，也不是合成
+> 语料的固定日期）。它会把基准日和来源打印出来。要指定某一天：
+> `python -m yechao digest --date 2026-10-19`；要往前多看几天：`--days 7`。
 
 ### 第二步（`refine`）需要一个模型端点
 
@@ -51,6 +76,34 @@ model = "bonsai-2:27b"      # 填你实际 pull 下来的那个（本队部署 =
 
 ※ 模型选多大的：8B 级能把三步复现跑完（实测）。更大更稳，但首次加载与每批
 推理都更慢；**换模型只改 `model` 这一行**。
+
+#### ⚠️ Ollama 用户必看：`max_tokens` 与上下文长度要匹配
+
+Ollama 默认 `num_ctx=4096`，而抽取请求默认要 `max_tokens=32768`。
+**两者不匹配时每一批都会在边界被截断**，模型没吐完整 JSON，整批失败 ——
+而账里只记 `ModelTruncated`，看不出「你该配小一点」。
+
+两条路，任选一条：
+
+```toml
+# 路 A（推荐）：把请求的生成上限配小，与默认上下文匹配
+[llm]
+base_url = "http://127.0.0.1:11434/v1/chat/completions"
+model = "bonsai-2:27b"
+max_tokens = 4096
+```
+
+```bash
+# 路 B：把 Ollama 的上下文放大（更慢，但能一次生成更长）
+set OLLAMA_CONTEXT_LENGTH=8192      # Windows PowerShell: $env:OLLAMA_CONTEXT_LENGTH='8192'
+ollama serve
+```
+
+> 上游报告实测：用默认配置（4096 上下文 + 32768 max_tokens）跑 36 条，22 批里
+> **2 批截断失败**。配 `max_tokens = 4096` 后同一批正常产出。
+>
+> `max_tokens` 不写就是 32768（与改动前一致）。写错（负数 / 非整数 / 0）会
+> **报错并指出是哪一行的配置**，不会静默回落到默认值。
 
 ※ `digest` **不需要**模型：模型不可用时它会退化成机械行 —— 条目照样在，
 只是一句话的措辞不是模型写的，而且报告里看得出来。
@@ -139,15 +192,17 @@ YECHAO_REDIS_URL=redis://host:6379/0
 ※ **配了连接串却连不上会报错，不会回落成 SQLite。** 回落的症状是「用户以为写进了
 云数据库，其实写在本机文件里」—— 而那看起来是成功的。
 
-※ **诚实说明**：MySQL 与 Redis 两个实现**没有在本机对着真库跑过**（本机没有
-MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore` 的每个端口方法
-真的跑一遍、逐条核方言形状（占位符、自增回填、UPSERT、FULLTEXT 取舍…）。
-**它证明的是方言形状对，不是 MySQL 的解析器一定接受这些语句。** 这句话也写在
-`mysql_store.py` 的 docstring 里。
+**这三层证据各自证明什么，不要混着说**：
 
-云上已经在**真实** RDS MySQL 8.0 与 DCS Redis 上跑通（`/api/health` 报
-`database.backend=mysql`、`cache.backend=redis`，台账也确实落在 MySQL 里）。
-这两件事证明的东西不同：静态测试管方言形状，云端跑通管「这一套装配真的能用」。
+| 证据 | 证明了 | **没有**证明 |
+|---|---|---|
+| 单元测试（假连接） | 方言形状对：占位符、自增回填、UPSERT、FULLTEXT 取舍 | MySQL 解析器一定接受这些语句 |
+| **云端实跑（2026-10-24、10-26）** | 这一套装配在真实 RDS 8.0 + DCS 7.0 上能用：`/api/health` 报 `backend=mysql` / `backend=redis`，台账确实落在 MySQL 里 | 并发、大数据量、长时间稳定性 |
+| 本机开发 | —— | **没有对着真 MySQL / Redis 跑过**（本机没装） |
+
+⇒ 所以「MySQL 实现能用」这句话是有证据的；但「在什么负载下都能用」没有。
+后者要另做压测，材料里也没写。
+
 
 `GET /api/health` 回答三件事 —— 服务 / 库 / 缓存：
 
@@ -175,8 +230,15 @@ MySQL / Redis 服务）。验证方式是静态的：用假连接把 `MySQLStore
 所以演示用的是 `bonsai-2:4b`。
 
 **模型放法 B（`cloud` 二次处理）**：只有**脱敏后的结构化条目**出网，`[cloud]`
-里只有地址与模型名，key 只走 `YECHAO_CLOUD_API_KEY`。**尚未接真实 MaaS**
-（缺地址与模型名），记录里不写「已验证」。
+里只有地址与模型名，key 只走 `YECHAO_CLOUD_API_KEY`。
+
+- **已接真实华为云 MaaS**（2026-11-04 本机实测）：端点
+  `https://api.modelarts-maas.com/openai/v1/chat/completions`，模型
+  `deepseek-v4.1-flash-1017`。22 条 / 2 批 / 22 行摘要，退出码 0。
+  证据：`docs/证据/d7-maas-20261104-1130.txt`。
+- 边界：**只在本机验证过**，没有重新部署到云上；未做并发、限流、长文本压测。
+- 出网前先 `--dry-run` 看一眼：它会把**全部**将要发送的字段打出来（不截断），
+  并报告比对了几个姓名。
 
 ## 移动端与 PWA
 
