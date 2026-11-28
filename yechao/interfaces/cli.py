@@ -1663,7 +1663,10 @@ def _cmd_serve(args: Args) -> int:
     app_obj = make_app_or_explain(settings=st, readonly=False)
 
     port, why = _pick_port(args.port or DEFAULT_PORT)
-    api = create_app(app_obj)
+    host = args.host or "127.0.0.1"
+    # ※ `bind_host` 决定鉴权：绑回环不校验，绑其它必须配令牌。
+    #   在这里传而不是让 api 层自己猜 —— 这是唯一知道「绑在哪」的地方。
+    api = create_app(app_obj, bind_host=host)
 
     _say("夜抄 · 网页")
     if why:

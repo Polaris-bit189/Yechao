@@ -190,6 +190,44 @@ def test_初始化脚本不含_CRLF() -> None:
     )
 
 
+def test_compose_要求访问令牌() -> None:
+    """容器部署**必须**有令牌 —— 否则 33 个写接口对公网敞开。
+
+    ## 为什么这条值得一个契约
+
+    外部评审指出的 P0：Compose 把宿主端口映射出去，而 API 有 33 个写接口、
+    零鉴权。最狠的不是删条目，是 `PUT /api/llm` —— 改掉模型端点，
+    「原文不出本机」这个核心主张当场失效。
+
+    修法有两层，这里钉住**部署侧**那一层：
+      · compose 把 YECHAO_AUTH_TOKEN 写成 `${VAR:?}`（缺了就中止）
+      · 三个服务都要声明（契约测试要求同一组必填项）
+    应用侧那一层（拒绝启动 + 中间件）在 `tests/interfaces/test_auth.py`。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    # ① 必须是「必填」写法，不能是 `${VAR:-}`（可空）
+    assert "${YECHAO_AUTH_TOKEN:?" in compose, (
+        "compose 里 YECHAO_AUTH_TOKEN 不是必填写法 —— 没配时会静默敞开"
+    )
+    # ② 三个服务各声明一次
+    assert compose.count("YECHAO_AUTH_TOKEN") >= 3, (
+        f"只有 {compose.count('YECHAO_AUTH_TOKEN')} 处声明，三个服务都要有"
+    )
+
+    # ③ 示例文件要有它，否则用户部署时撞「缺少必填值」
+    env_example = (root / ".env.example").read_text(encoding="utf-8")
+    assert "YECHAO_AUTH_TOKEN" in env_example, ".env.example 里没有这个变量"
+
+    # ④ 默认不校验（本机）—— 这条写进应用侧，防止有人「一律强制」把
+    #    三步复现多一步。判据在 auth.py，这里只钉住它存在且说了回环。
+    auth_src = (root / "yechao" / "interfaces" / "auth.py").read_text(encoding="utf-8")
+    assert "127.0.0.1" in auth_src and "needs_auth" in auth_src
+
+
 def test_入口脚本不把云端口令写进配置() -> None:
     """※ 这条判据防的是「为了省事把 key 写进配置文件」。
 

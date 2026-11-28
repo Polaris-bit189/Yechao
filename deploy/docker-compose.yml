@@ -28,6 +28,12 @@ services:
       YECHAO_CONFIG_DIR: "${YECHAO_CONFIG_DIR:?必须指定配置目录（容器内挂载点）}"
       YECHAO_LLM_BASE_URL: "${YECHAO_LLM_BASE_URL:?必须指定模型端点}"
       YECHAO_LLM_MODEL: "${YECHAO_LLM_MODEL:?必须指定模型名}"
+      # 容器里绑的是 0.0.0.0，**必须**有访问令牌 —— 否则 33 个写接口
+      # 对公网敞开，其中 PUT /api/llm 能把模型端点改成别人的服务器，
+      # 「原文不出本机」当场失效。
+      # 没配时 application 会拒绝启动（起不来比静默敞开好）。
+      # 生成：python -c "import secrets;print(secrets.token_urlsafe(32))"
+      YECHAO_AUTH_TOKEN: "${YECHAO_AUTH_TOKEN:?必须指定访问令牌（绑非回环地址时必填）}"
       # 密钥**可以**为空（本地 Ollama 不需要），所以用 `${VAR:-}` 而不是 `:?`。
       # ※ 这个区别是刻意的：「必填」与「可空」不能都写成同一种形状，
       # 否则一个「忘了配密钥」会被当成「配了一个空密钥」。
@@ -159,6 +165,10 @@ services:
       YECHAO_LLM_BASE_URL: "${YECHAO_LLM_BASE_URL:?必须指定模型端点}"
       YECHAO_LLM_MODEL: "${YECHAO_LLM_MODEL:?必须指定模型名}"
       YECHAO_API_KEY: "${YECHAO_API_KEY:-}"
+      # scheduler 不起 HTTP 服务，本不需要令牌；但部署契约要求三个服务
+      # 声明同一组必填项（缺一项的症状是「起得来、日报不生成」）。
+      # 多传一个环境变量无害，漏传一个才是事故。
+      YECHAO_AUTH_TOKEN: "${YECHAO_AUTH_TOKEN:?必须指定访问令牌（绑非回环地址时必填）}"
       YECHAO_DB_URL: "${YECHAO_DB_URL:?必须指定数据库连接串（云上指向 RDS）}"
       YECHAO_REDIS_URL: "${YECHAO_REDIS_URL:?必须指定 Redis 连接串（云上指向 Redis）}"
       # 每天几点跑（24 小时制 `HH:MM`，容器本地时区 = Asia/Shanghai）。
@@ -245,6 +255,8 @@ services:
       YECHAO_LLM_BASE_URL: "${YECHAO_LLM_BASE_URL:?必须指定模型端点}"
       YECHAO_LLM_MODEL: "${YECHAO_LLM_MODEL:?必须指定模型名}"
       YECHAO_API_KEY: "${YECHAO_API_KEY:-}"
+      # 与 scheduler 同一理由：不起 HTTP，但契约要求三个服务声明同一组。
+      YECHAO_AUTH_TOKEN: "${YECHAO_AUTH_TOKEN:?必须指定访问令牌（绑非回环地址时必填）}"
       YECHAO_DB_URL: "${YECHAO_DB_URL:?必须指定数据库连接串（云上指向 RDS）}"
       YECHAO_REDIS_URL: "${YECHAO_REDIS_URL:?必须指定 Redis 连接串（云上指向 Redis）}"
       # 两轮之间隔多久（秒）。

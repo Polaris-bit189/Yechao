@@ -153,14 +153,53 @@ def install_error_handlers(app: FastAPI) -> None:
         return _error(500, str(exc))
 
 
-def create_app(app_obj: Any) -> FastAPI:
+def _require_auth_token(bind_host: str) -> str:
+    """绑非回环地址时，令牌**必须**有；没有就抛，不静默放行。
+
+    ※ 抛而不是「用个随机默认值」：随机值意味着服务起来了、但没人知道令牌，
+    于是**所有请求 401** —— 那看起来像鉴权在工作，实际是服务不可用，
+    而用户会去查网络、查端口，方向全错。
+    """
+    import os
+
+    from yechao.domain.errors import ConfigError
+
+    token = os.environ.get("YECHAO_AUTH_TOKEN", "").strip()
+    if not token:
+        lines = [
+            f"绑在 {bind_host} 上（非回环地址）时必须设令牌，否则写接口对公网敞开。",
+            "  在环境变量里设：",
+            "    YECHAO_AUTH_TOKEN=<一个长随机串>",
+            '  生成一个：python -c "import secrets;print(secrets.token_urlsafe(32))"',
+            "  只绑本机（默认）则不需要令牌：python -m yechao serve",
+        ]
+        raise ConfigError("\n".join(lines))
+    if len(token) < 16:
+        raise ConfigError(
+            f"YECHAO_AUTH_TOKEN 太短（{len(token)} 字符）。"
+            "暴露在公网上的令牌至少 16 字符。"
+        )
+    return token
+
+
+def create_app(app_obj: Any, *, bind_host: str | None = None) -> FastAPI:
     """建一个 FastAPI 应用。
 
     `app_obj` 是 `bootstrap.App` —— ※ 它在这里只被**读**，
     本层不做任何业务判断。
+
+    `bind_host` 决定要不要上鉴权中间件：绑回环不校验（本机单人工具），
+    绑其它地址时**必须**有令牌，见 `auth.needs_auth` 那段判据。
+    它由 `_cmd_serve` 传进来 —— 那是唯一知道「这个进程绑在哪」的地方。
     """
+    from yechao.interfaces.auth import AuthMiddleware, needs_auth
+
     api = FastAPI(title="夜抄", docs_url="/api/docs", openapi_url="/api/openapi.json")
     install_error_handlers(api)
+
+    if needs_auth(bind_host):
+        token = _require_auth_token(bind_host)
+        api.add_middleware(AuthMiddleware, token=token)
 
     # ── 展示用的查找表 ────────────────────────────────────────
     #
